@@ -1,0 +1,61 @@
+{
+  "property": "https://www.qcsstudio.com/",
+  "googleExportDate": "2026-11-30",
+  "urls": [
+    {
+      "path": "/security-advisories/cisco-cisco-sa-iosxe-snmp-dos-zaqnm4md/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-09-30"
+    },
+    {
+      "path": "/security-advisories/ubuntu-advisory-e5d3c7f3b9a4e6c7/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-09-30"
+    },
+    {
+      "path": "/security-advisories/cisco-cisco-sa-iosxe-bing-mghrfakd/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-09-28"
+    },
+    {
+      "path": "/security-advisories/ubuntu-advisory-9ac3c0b449993eba/opengraph-image",
+      "kind": "social-image",
+      "googleLastCrawled": "2026-09-28"
+    },
+    {
+      "path": "/resources/mikrotik-as-a-home-router/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-09-28"
+    },
+    {
+      "path": "/security-advisories/feed.xml",
+      "kind": "rss",
+      "googleLastCrawled": "2026-09-28"
+    },
+    {
+      "path": "/security-advisories/fortinet-fortios-capwap-out-of-bounds-cve-2025-53844/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-09-27"
+    },
+    {
+      "path": "/resources/cisco-august-19-2026-security-advisory-triage/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-09-27"
+    },
+    {
+      "path": "/security-advisories/ubuntu-advisory-b2d183e32ed1269b/opengraph-image",
+      "kind": "social-image",
+      "googleLastCrawled": "2026-09-27"
+    },
+    {
+      "path": "/security-advisories/google-cloud-advisory-437a7efc603f4ba6",
+      "kind": "html",
+      "googleLastCrawled": "2026-09-27"
+    },
+    {
+      "path": "/security-advisories/ubuntu-advisory-c8077aa5521b2f23/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-09-23"
+    }
+  ]
+}

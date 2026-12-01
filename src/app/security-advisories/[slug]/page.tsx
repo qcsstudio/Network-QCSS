@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cache } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { AlertTriangle, CheckCircle2, Clock3, ExternalLink, ShieldCheck } from "lucide-react";
 import { StructuredData } from "@/components/structured-data";
@@ -14,11 +15,30 @@ import {ReviewedAdvisoryArticle} from '@/components/reviewed-advisory-article';
 import {guideAsset} from '@/lib/reviewed-advisory-domain';
 import { AutomatedAdvisoryArticle } from '@/components/automated-advisory-article';
 import { automatedAssetUrl } from '@/lib/automated-advisory-domain';
+import { publicationAdvisoryPath, publicationAdvisorySlug, publicationRenderHeader, verifyPublicationRender }
+  from "@/lib/publication-render-auth.mjs";
 
 type AdvisoryPageProps = { params: Promise<{ slug: string }> };
 
 export const dynamic = "force-dynamic";
-const loadAdvisory = cache(getSecurityAdvisory);
+const loadAdvisory = cache(async (slug: string) => {
+  if (slug !== publicationAdvisorySlug) return getSecurityAdvisory(slug);
+  const requestHeaders = await headers();
+  const proof = requestHeaders.get(publicationRenderHeader);
+  if (proof === null) return getSecurityAdvisory(slug);
+  // Verify the signed address again before reading or rendering protected data.
+  // Public, unsigned requests retain the original route behavior.
+  const claim = verifyPublicationRender({
+    url: `https://${requestHeaders.get("host")}${publicationAdvisoryPath}`,
+    method: "GET", header: proof
+  });
+  if (claim?.kind !== "html") return null;
+  const advisory = await getSecurityAdvisory(slug);
+  const revision = advisory?.revisions[0];
+  if (!advisory || advisory.status !== "published" || !revision || String(revision.version) !== claim.revision
+    || revision.createdAt.toISOString() !== claim.revisionAt || advisory.contentHash !== claim.sourceIdentity) return null;
+  return advisory;
+});
 const loadAdvisoryImage = cache(async (slug: string) => {
   const advisory = await loadAdvisory(slug);
   if (!advisory) return undefined;

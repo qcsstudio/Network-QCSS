@@ -1,0 +1,99 @@
+{
+  "config": {
+    "git": {
+      "deploymentEnabled": {
+        "qcs-reviewed-advisory-rollout": false
+      }
+    },
+    "crons": [
+      {
+        "path": "/api/admin/content-radar",
+        "schedule": "0 4 * * 1,4"
+      },
+      {
+        "path": "/api/cron/advisory-discovery",
+        "schedule": "17 3 * * *"
+      },
+      {
+        "path": "/api/cron/content-editorial",
+        "schedule": "47 3 * * *"
+      },
+      {
+        "path": "/api/cron/ccna-daily",
+        "schedule": "35 2 * * 1-5"
+      }
+    ],
+    "buildCommand": "node scripts/scoped-publisher-release-check.mjs && npm run build",
+    "name": "qcssstudio",
+    "installCommand": "npm ci",
+    "version": 2
+  },
+  "adds": [
+    "scripts/scoped-publisher-release-check.mjs",
+    "src/app/api/cron/publication-refresh/route.ts",
+    "src/app/api/internal/publication-resource/[slug]/route.ts",
+    "src/lib/publication-render-auth.d.mts",
+    "src/lib/publication-render-auth.mjs",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/backend-handoff/publication-handoff.d.mts",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/backend-handoff/publication-handoff.mjs",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/current-publication-inventory.mjs",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/publication-worker/production-scope.mjs",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/publication-worker/registry.mjs",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/additional-image-urls.json",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/current-scope.mjs",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/editorial-static-manifest.json",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/expected-urls.json",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/fenced-publication-capture.mjs",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/publication-application.d.mts",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/publication-application.mjs",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/publication-prisma-driver.mjs",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/publication-signed-fence.mjs",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/refresh-publication.mjs",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/scoped-publication-controller.mjs",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/static-release.mjs",
+    "src/lib/qcs-publication/bundle/qcs-sitemap-repair/cloudflare/sitemap.mjs",
+    "src/lib/qcs-publication/live-runtime.d.mts",
+    "src/lib/qcs-publication/live-runtime.mjs",
+    "src/lib/qcs-publication/runtime-inventory.json",
+    "src/lib/qcs-publication/scoped-publication.ts",
+    "src/lib/resource-artwork.tsx",
+    "src/proxy.ts"
+  ],
+  "files": {
+    "scripts/scoped-publisher-release-check.mjs": "e22b3680b4b48824edb0baf3e52dbb215d3ff570748f38b02e8afa8004240999",
+    "src/app/api/admin/content-posts/[id]/route.ts": "2dec045b10d3201ee7b3c4707e2bc5305cbebbabd4c0e599147a36426883aa8d",
+    "src/app/api/cron/publication-refresh/route.ts": "235b51c11fa7c5bd352796d78691effcd574ef0f04f0b5962556dcfd902cb307",
+    "src/app/api/internal/publication-resource/[slug]/route.ts": "89b0675e569cfb4272b10748180726b3815fc90ba1997df5f927bbdd427d73ac",
+    "src/app/resources/[slug]/visual/route.tsx": "fe4cea1d8318567b22e54d16b0ab87834c4d845cad2531ad27387677cbc36928",
+    "src/app/security-advisories/[slug]/page.tsx": "78fbf98714e7df06708cec76dace8ccdd4fa65ffa3a681b6962a5c7f45bfa548",
+    "src/lib/advisories.ts": "1407e1c724f24b0e5b777c2302f909e0a197dbc3bcbe14e825fc68d575c022d8",
+    "src/lib/content-posts.ts": "ea21b81126eab956ee9fb061fb70f2c9149d211172963ebb2fbd7ad57d0d07e1",
+    "src/lib/prisma.ts": "1d4d863c1cdea700dae2aed3c8bdabf74bb617d44c110aad6d5ffdf9db06c780",
+    "src/lib/publication-render-auth.d.mts": "c5f78183f763806d9eb1d83e880f89cdcedca32d543be6415d5d20eeafb38e94",
+    "src/lib/publication-render-auth.mjs": "a595c1b5b5451449025b4efc2b3eea4a5196eb8d8f6f28b221bce0df08eb129b",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/backend-handoff/publication-handoff.d.mts": "0d470777c61439b2d5005ed5a5b290f8633c7624ef4bed9ffb355fa69a29cbfe",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/backend-handoff/publication-handoff.mjs": "99f818d3f633098f6a5c39421b12ad3b13b8a0d649e0da6f070345cdc4bcfa36",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/current-publication-inventory.mjs": "830a9f871262d1cac91b5e816b3b2be702f6b9e62f8a80d7111f66ef7d6a1cb3",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/publication-worker/production-scope.mjs": "6d2b1840b1609c15518bab055d029b205c4213941349b4122e76e0d5a0065ee7",
+    "src/lib/qcs-publication/bundle/qcs-all-public-cloudflare-20261128/publication-worker/registry.mjs": "daf16bd72843e67a1fd2357e48e1ac4bd6f754d9ac74c3c2db9e534f29774333",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/additional-image-urls.json": "e163a559ee5d555e46060892474ad6b97affeb65769578af65695c4a2d1e4fad",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/current-scope.mjs": "2cadfd833a160bb02edb56a1b67b75573a1b2632dfe9ddef38fcee295ce40fc6",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/editorial-static-manifest.json": "575b04d181d566809d6dc90c2b2a5e87c73e9c1e0100d48e6c7480dd66b46099",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/expected-urls.json": "c21f7f8fcf08c88e098e648336ca9d7bd236f55a319ed0dea186bd3d49b843a0",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/fenced-publication-capture.mjs": "54069d97f875ee984e7f3645e589ae935f62a1fb40ed81ba12a286c53bb8114d",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/publication-application.d.mts": "c16efde416dd741fcbc78fcb15e2a4e0c9c32814fb3991dd9cd7188a1f229d7d",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/publication-application.mjs": "6b7c16ff0b1aeff5270b13f18fb7f69c70aa74dd3304e1c4faa3819f72b71cdb",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/publication-prisma-driver.mjs": "5cdf874c0d558bda6ef0da68c225a3c728fd6214da70103a31d2bb97f4caaee5",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/publication-signed-fence.mjs": "91233006932f2cf51acccd8f97505533f41d5c84b6b863e05387a7ea85789be8",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/refresh-publication.mjs": "a4d615c71572aabc43d70a7c69ce644c0fe0bc0f9dcc7a5b25083bd367cb66fe",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/scoped-publication-controller.mjs": "7860785a9049c787d695457273d6685344f445b60e1e295de44ef225be7ae1d1",
+    "src/lib/qcs-publication/bundle/qcs-gsc-5xx-migration/static-release.mjs": "5fc2cac834c060b0e3603055491d8dd9505921267e180026047c27903c31b826",
+    "src/lib/qcs-publication/bundle/qcs-sitemap-repair/cloudflare/sitemap.mjs": "4924c5a5c6fb8341bc6fa80f6fe6936232f968bf34881d746f1e912d6180c232",
+    "src/lib/qcs-publication/live-runtime.d.mts": "01f17977999246ae1df5123adb9c5c58f92522947137337b195b37d6d7f5afe0",
+    "src/lib/qcs-publication/live-runtime.mjs": "54bde89b26565fdbf17644d67e1aec4ced3f943b8003413fa358325d64ef8177",
+    "src/lib/qcs-publication/runtime-inventory.json": "c4733309b9198cba5885109ed03fd90b5344894ce1aa266c1644706fbc774c7a",
+    "src/lib/qcs-publication/scoped-publication.ts": "6b96ff71895748d6e1da9eb0bcb3b9520de9c0bb8e55fde48d1672e1c16384ff",
+    "src/lib/resource-artwork.tsx": "38007d71d3f61c51869f6774c0bd350f66c79c86f036fcd782fa1ce1155e096f",
+    "src/proxy.ts": "b755b05f680554233d50b2c5ec0b764f3f05695b9a8e3273d3a0d7e3bd7e4aac"
+  }
+}

@@ -1,4 +1,5 @@
 import net from "node:net";
+import { buildCaptureFilters } from "./capture-filters";
 
 type DetailValue = string | number | boolean | string[] | Record<string, string | number | boolean>[];
 
@@ -35,22 +36,27 @@ function textValue(params: Record<string, unknown>, key: string, fallback = "") 
 }
 
 function selectValue(params: Record<string, unknown>, key: string, allowed: string[], fallback: string) {
-  const value = textValue(params, key, fallback);
-  return allowed.includes(value) ? value : fallback;
+  if (params[key] !== undefined && typeof params[key] !== "string") throw new Error(`Select a supported ${key}.`);
+  const value = textValue(params, key) || fallback;
+  if (!allowed.includes(value)) throw new Error(`Select a supported ${key}.`);
+  return value;
 }
 
 function boundedInt(params: Record<string, unknown>, key: string, fallback: number, min: number, max: number) {
-  const raw = params[key];
-  const parsed = typeof raw === "number" ? raw : Number(textValue(params, key));
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(parsed)));
+  const raw = textValue(params, key);
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${key === "packetCount" ? "Packet count" : "Max duration"} must be a whole number between ${min} and ${max}.`);
+  }
+  return parsed;
 }
 
 function optionalPort(params: Record<string, unknown>) {
   const raw = textValue(params, "port");
   if (!raw) return undefined;
   const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+  if (!/^\d{1,5}$/.test(raw) || !Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
     throw new Error("Port must be a number between 1 and 65535.");
   }
   return parsed;
@@ -66,7 +72,7 @@ function optionalIp(params: Record<string, unknown>, key: string) {
 function safeInterface(params: Record<string, unknown>) {
   const value = textValue(params, "interfaceName");
   if (!value) return "<interface-name>";
-  if (!/^[a-zA-Z0-9_./: -]{1,64}$/.test(value)) {
+  if (!/^[a-zA-Z0-9_./:][a-zA-Z0-9_./:-]{0,63}$/.test(value)) {
     throw new Error("Interface name contains unsupported characters.");
   }
   return value;
@@ -74,31 +80,16 @@ function safeInterface(params: Record<string, unknown>) {
 
 function safeCaptureName(params: Record<string, unknown>) {
   const value = textValue(params, "captureName", "qcs_cap") || "qcs_cap";
-  const normalized = value.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32);
-  return normalized || "qcs_cap";
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(value)) throw new Error("Capture name must contain 1–32 letters, digits, underscores, or dashes.");
+  return value;
 }
 
-function aclLine(protocol: string, sourceIp: string, destinationIp: string, port?: number) {
-  const src = sourceIp ? `host ${sourceIp}` : "any";
-  const dst = destinationIp ? `host ${destinationIp}` : "any";
-  if ((protocol === "tcp" || protocol === "udp") && port) return `permit ${protocol} ${src} ${dst} eq ${port}`;
-  return `permit ${protocol} ${src} ${dst}`;
-}
-
-function bpfFilter(protocol: string, sourceIp: string, destinationIp: string, port?: number) {
-  const parts: string[] = [];
-  if (protocol !== "ip") parts.push(protocol);
-  if (sourceIp && destinationIp) parts.push(`host ${sourceIp} and host ${destinationIp}`);
-  else if (sourceIp) parts.push(`host ${sourceIp}`);
-  else if (destinationIp) parts.push(`host ${destinationIp}`);
-  if ((protocol === "tcp" || protocol === "udp") && port) parts.push(`port ${port}`);
-  return parts.length ? parts.join(" and ") : "ip";
-}
-
-function packetCaptureCommands(input: ScriptInput) {
+function packetCaptureCommands(input: ScriptInput, filter: string, acl?: string) {
   const aclName = `${input.captureName.toUpperCase()}_ACL`;
-  const filter = bpfFilter(input.protocol, input.sourceIp, input.destinationIp, input.port);
-  const acl = aclLine(input.protocol, input.sourceIp, input.destinationIp, input.port);
+
+  if (input.vendor.startsWith("cisco-") && !acl) {
+    throw new Error("This Cisco capture template uses IPv4 ACL syntax. Enter IPv4 endpoints.");
+  }
 
   if (input.vendor === "cisco-ios-xe") {
     return {
@@ -232,7 +223,9 @@ function routeCommands(input: ScriptInput) {
     return [
       "terminal pager 0",
       `show route ${destination}`,
-      `packet-tracer input ${input.interfaceName} ${input.protocol === "ip" ? "tcp" : input.protocol} ${source} 12345 ${destination} ${port} detailed`,
+      ...(input.protocol === "tcp" || input.protocol === "udp"
+        ? [`packet-tracer input ${input.interfaceName} ${input.protocol} ${source} 12345 ${destination} ${port} detailed`]
+        : []),
       `show arp | include ${destination}`,
       `show conn address ${destination}`
     ];
@@ -317,13 +310,18 @@ function normalizeInput(params: Record<string, unknown>): ScriptInput {
   const vendor = selectValue(params, "vendor", Object.keys(vendorLabels), "cisco-ios-xe");
   const task = selectValue(params, "task", Object.keys(taskLabels), "packet-capture");
   const protocol = selectValue(params, "protocol", ["tcp", "udp", "icmp", "ip"], "tcp");
+  const sourceIp = optionalIp(params, "sourceIp");
+  const destinationIp = optionalIp(params, "destinationIp");
+  if (task === "route-neighbor" && (net.isIPv6(sourceIp) || net.isIPv6(destinationIp))) {
+    throw new Error("Route and neighbor templates use IPv4. Enter IPv4 endpoints.");
+  }
 
   return {
     vendor,
     task,
     interfaceName: safeInterface(params),
-    sourceIp: optionalIp(params, "sourceIp"),
-    destinationIp: optionalIp(params, "destinationIp"),
+    sourceIp,
+    destinationIp,
     protocol,
     port: optionalPort(params),
     packetCount: boundedInt(params, "packetCount", 100, 1, 5000),
@@ -333,30 +331,30 @@ function normalizeInput(params: Record<string, unknown>): ScriptInput {
 }
 
 function safetyNotes(input: ScriptInput) {
-  const notes = [
-    "Use during an approved change or incident bridge and confirm device CPU, memory, and storage before capture.",
-    "Prefer narrow source, destination, protocol, and port filters. Avoid broad captures on high-throughput interfaces.",
-    "Capture only the minimum traffic needed and handle packet data as sensitive evidence.",
-    "Confirm exact platform, software release, VDOM/context/routing-instance, and interface naming before running."
-  ];
-
-  if (input.interfaceName === "<interface-name>") notes.unshift("Interface is a placeholder. Replace it with the exact production interface before use.");
-  if (!input.sourceIp && !input.destinationIp) notes.unshift("No endpoint filter was provided, so packet-capture commands may be broad.");
-  if (input.protocol === "ip" && !input.port) notes.unshift("Any-IP capture is broad. Add protocol, source, destination, or port when possible.");
-  return notes;
+  const warnings: string[] = [];
+  const needsInterface = input.task === "packet-capture" || input.task === "interface-health" || (input.task === "route-neighbor" && input.vendor === "cisco-asa");
+  const needsDestination = input.task === "route-neighbor" || input.task === "vpn-evidence";
+  if (needsInterface && input.interfaceName === "<interface-name>") warnings.push("Replace the interface placeholder with the exact device interface.");
+  if (needsDestination && !input.destinationIp) warnings.push("Replace the destination placeholder with the intended destination or peer address.");
+  if (input.task === "route-neighbor" && input.vendor === "cisco-asa" && input.protocol !== "tcp" && input.protocol !== "udp") {
+    warnings.push("The route evidence plan covers this protocol. The ASA flow simulation template supports TCP and UDP.");
+  }
+  if (input.task === "packet-capture" && !input.sourceIp && !input.destinationIp) warnings.push("Add an endpoint to narrow the capture to the intended traffic.");
+  return warnings;
 }
 
 export function generateVendorTaskScript(params: Record<string, unknown>): VendorTaskScriptResult {
   const input = normalizeInput(params);
   const scenario = `${vendorLabels[input.vendor]} - ${taskLabels[input.task]}`;
   const warnings = safetyNotes(input);
-  const hasWarning = warnings.length > 4;
+  const platformNote = "Confirm the software release, VDOM or routing instance, and selected interface before use.";
 
   if (input.task === "packet-capture") {
-    const commands = packetCaptureCommands(input);
+    const { bpf, acl } = buildCaptureFilters(input);
+    const commands = packetCaptureCommands(input, bpf, acl);
     return {
       target: scenario,
-      status: hasWarning ? "warning" : "ok",
+      status: warnings.length ? "warning" : "ok",
       summary: `Generated a controlled packet-capture plan for ${vendorLabels[input.vendor]}.`,
       details: [
         {
@@ -366,7 +364,7 @@ export function generateVendorTaskScript(params: Record<string, unknown>): Vendo
               vendor: vendorLabels[input.vendor],
               task: taskLabels[input.task],
               interface: input.interfaceName,
-              filter: bpfFilter(input.protocol, input.sourceIp, input.destinationIp, input.port)
+              filter: bpf
             }
           ]
         },
@@ -374,7 +372,13 @@ export function generateVendorTaskScript(params: Record<string, unknown>): Vendo
         { label: "Run commands", value: commands.run },
         { label: "Validate commands", value: commands.validate },
         { label: "Stop and cleanup", value: commands.stop },
-        { label: "Safety notes", value: warnings }
+        { label: "Safety notes", value: [
+          ...warnings,
+          platformNote,
+          "Confirm available CPU, memory, and storage during an approved incident or change window.",
+          "Collect only the intended traffic and handle packet data as sensitive evidence.",
+          "Use a unique capture name and verify the generated ACL name is unused before creating or cleaning up capture objects."
+        ] }
       ]
     };
   }
@@ -388,7 +392,7 @@ export function generateVendorTaskScript(params: Record<string, unknown>): Vendo
 
   return {
     target: scenario,
-    status: hasWarning ? "warning" : "ok",
+    status: warnings.length ? "warning" : "ok",
     summary: `Generated an evidence-collection plan for ${vendorLabels[input.vendor]}.`,
     details: [
       {
@@ -412,7 +416,7 @@ export function generateVendorTaskScript(params: Record<string, unknown>): Vendo
           "Escalate with timestamps, topology context, command output, and affected user/application examples."
         ]
       },
-      { label: "Safety notes", value: warnings }
+      { label: "Safety notes", value: [...warnings, platformNote] }
     ]
   };
 }

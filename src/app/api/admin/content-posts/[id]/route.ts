@@ -53,19 +53,16 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   try {
     const payload = body.data as { action?: string; content?: unknown; sourceUrl?: string };
     const action = String(payload.action || "save");
-    if ((action === "approve" || action === "regenerate") && payload.content !== undefined) {
-      const saved = await updateContentPost(id, payload.content, String(payload.sourceUrl || ""), actor);
-      if (!saved) return jsonError("Post not found.", 404);
-    }
+    const edit = payload.content === undefined ? undefined : { content: payload.content, sourceUrl: String(payload.sourceUrl || "") };
     const post =
       action === "approve"
-        ? await approveContentPost(id, actor)
+        ? await approveContentPost(id, actor, edit)
         : action === "publish"
           ? await publishContentPost(id, actor)
           : action === "draft"
             ? await moveContentPostToDraft(id, actor)
             : action === "regenerate"
-              ? await regenerateRadarContentPost(id, actor)
+              ? await regenerateRadarContentPost(id, actor, {}, { edit })
               : action === "archive"
                 ? await archiveContentPost(id, actor)
                 : action === "restore"

@@ -5,12 +5,49 @@ import tls from "node:tls";
 import { domainToASCII } from "node:url";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { jsonError, readJsonBody } from "@/lib/api";
+import { jsonError, noStoreHeaders, readJsonBody } from "@/lib/api";
 import { getNetworkUtilityTool } from "@/lib/network-tools";
+import {
+  compareDnsReplies,
+  dnsErrorCode,
+  dnsLookupFailure,
+  dnsReplyStatus,
+  hasConclusiveDnsOutcome,
+  inspectDkimRecords,
+  inspectDmarcRecords,
+  inspectMailTransportTxt,
+  inspectMtaStsPolicy,
+  isNullMailExchange,
+  normalizePublicUnicast,
+  parseDmarcAggregateXml,
+  parseDnsJson,
+  parseDsRecords,
+  parsePublicPtrAddress,
+  parseUnderscoredDnsOwner,
+  propagationRecordTypes,
+  readDnsRecords,
+} from "@/lib/dns-mail-diagnostics";
 import { rateLimit } from "@/lib/rate-limit";
 import { requestContext } from "@/lib/security";
 import { createEvent } from "@/lib/store";
+import { formatAddress, parsePrefix } from "@/lib/toolkit/network-core";
 import { generateVendorTaskScript } from "@/lib/vendor-task-scripts";
+import { buildCaptureFilters } from "@/lib/capture-filters";
+import { countCharacterPasswords } from "@/lib/password-search-space";
+import { pinDiagnosticAddress, readPublicWeb, resolvePublicAddress, webToolUrl } from "@/lib/web-tool-http";
+import {
+  advertisesHttp3,
+  assessCertificateDates,
+  classifyDnsbl,
+  inspectEnforcedCsp,
+  interpretCors,
+  interpretHsts,
+  interpretSecurityTxt,
+  isUtf8TextContentType,
+  reviewFirewallText,
+  robotsDirectives,
+  socketToolHostInput
+} from "@/lib/web-security-results";
 
 export const runtime = "nodejs";
 
@@ -188,27 +225,6 @@ function parseTagRecord(record = "") {
   );
 }
 
-function toDetailRows(records: unknown[]): Record<string, string | number | boolean>[] {
-  return records.map((record) => {
-    if (!record || typeof record !== "object") return { value: String(record) };
-    return Object.fromEntries(
-      Object.entries(record as Record<string, unknown>).map(([key, value]) => [
-        key,
-        typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? value : String(value)
-      ])
-    );
-  });
-}
-
-function normalizeHttpUrl(input: string, defaultPath?: string) {
-  const trimmed = input.trim();
-  if (!trimmed) throw new Error("Enter a public HTTP or HTTPS URL.");
-  const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
-  if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("Only HTTP and HTTPS URLs are supported.");
-  const host = normalizeHostname(parsed.href, { allowUrl: true });
-  return new URL(defaultPath ?? `${parsed.pathname}${parsed.search}`, `${parsed.protocol}//${host}`);
-}
-
 async function fetchWithTimeout(url: URL, init: RequestInit = {}, timeoutMs = 8000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -226,9 +242,9 @@ async function fetchWithTimeout(url: URL, init: RequestInit = {}, timeoutMs = 80
   }
 }
 
-async function checkTcpPort(host: string, checkedPort: number, timeoutMs = 5000) {
+async function checkTcpPort(host: string, checkedPort: number, timeoutMs = 5000, pinned?: ReturnType<typeof pinDiagnosticAddress>) {
   return new Promise<boolean>((resolve) => {
-    const socket = net.connect({ host, port: checkedPort, timeout: timeoutMs });
+    const socket = net.connect({ host, port: checkedPort, timeout: timeoutMs, ...pinned });
     socket.once("connect", () => {
       socket.end();
       resolve(true);
@@ -249,32 +265,32 @@ async function fetchJson(url: string, timeoutMs = 9000) {
 
 function normalizeAsn(input: string) {
   const match = input.trim().toUpperCase().match(/^(?:AS)?(\d{1,10})$/);
-  if (!match) throw new Error("Enter an ASN such as AS15169 or 15169.");
-  return `AS${Number(match[1])}`;
+  const number = Number(match?.[1]);
+  if (!match || number < 1 || number > 4_294_967_295) throw new Error("Enter a nonzero 32-bit ASN such as AS15169 or 15169.");
+  return `AS${number}`;
 }
 
 function parseIpv4Cidr(input: string) {
-  const [ipRaw, prefixRaw] = input.trim().split("/");
-  const parts = ipv4Parts(ipRaw || "");
-  const prefix = Number(prefixRaw);
-  if (!parts || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    throw new Error("Enter IPv4 CIDR notation such as 192.168.10.0/24.");
-  }
+  const match = /^(\S+)\/(0|[1-9]\d?)$/.exec(input.trim());
+  if (!match || net.isIP(match[1]) !== 4 || Number(match[2]) > 32) throw new Error("Enter IPv4 CIDR notation such as 192.168.10.0/24.");
+  const parts = match[1].split(".").map(Number);
+  const prefix = Number(match[2]);
   const ip = ipv4ToInt(parts);
   const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
   const wildcard = (~mask) >>> 0;
   const start = (ip & mask) >>> 0;
   const end = (start | wildcard) >>> 0;
-  return { input: input.trim(), prefix, start, end, network: intToIpv4(start), broadcast: intToIpv4(end), mask: intToIpv4(mask), wildcard: intToIpv4(wildcard) };
+  const network = intToIpv4(start);
+  return { input: input.trim(), canonical: `${network}/${prefix}`, prefix, start, end, network, broadcast: intToIpv4(end), mask: intToIpv4(mask), wildcard: intToIpv4(wildcard) };
 }
 
 function parseCidrList(input: string) {
   const cidrs = input
     .split(/[\s,;]+/)
     .map((item) => item.trim())
-    .filter(Boolean)
-    .slice(0, 200);
+    .filter(Boolean);
   if (!cidrs.length) throw new Error("Enter at least one IPv4 CIDR range.");
+  if (cidrs.length > 200) throw new Error("Enter at most 200 IPv4 CIDR ranges per check.");
   return cidrs.map(parseIpv4Cidr);
 }
 
@@ -303,39 +319,10 @@ function rangeToCidrs(start: number, end: number) {
   return output;
 }
 
-function parseIpv6Address(input: string) {
-  const value = input.trim().toLowerCase();
-  if (!value || value.includes(".")) throw new Error("Enter a valid IPv6 address without embedded IPv4 notation.");
-  const halves = value.split("::");
-  if (halves.length > 2) throw new Error("Enter a valid IPv6 address.");
-  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
-  const right = halves[1] ? halves[1].split(":").filter(Boolean) : [];
-  const missing = 8 - left.length - right.length;
-  if (missing < 0 || (halves.length === 1 && missing !== 0)) throw new Error("Enter a valid IPv6 address.");
-  const groups = [...left, ...Array(Math.max(missing, 0)).fill("0"), ...right];
-  if (groups.length !== 8 || groups.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) throw new Error("Enter a valid IPv6 address.");
-  return groups.reduce((acc, part) => (acc << 16n) + BigInt(parseInt(part, 16)), 0n);
-}
-
-function formatIpv6(value: bigint) {
-  const groups: string[] = [];
-  for (let shift = 112n; shift >= 0n; shift -= 16n) {
-    groups.push(((value >> shift) & 0xffffn).toString(16));
-  }
-  return groups.join(":");
-}
-
 function parseIpv6Cidr(input: string) {
-  const [addressRaw, prefixRaw] = input.trim().split("/");
-  const prefix = Number(prefixRaw);
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 128) throw new Error("Enter IPv6 CIDR notation such as 2001:db8:100::/48.");
-  const value = parseIpv6Address(addressRaw || "");
-  const full = (1n << 128n) - 1n;
-  const hostBits = BigInt(128 - prefix);
-  const mask = prefix === 0 ? 0n : (full << hostBits) & full;
-  const network = value & mask;
-  const last = network | (full ^ mask);
-  return { prefix, network, last, hostBits };
+  const candidate = input.trim();
+  if (net.isIP(candidate.split("/")[0]) !== 6) throw new Error("Enter IPv6 CIDR notation such as 2001:db8:100::/48.");
+  return parsePrefix(candidate);
 }
 
 function textLines(input: string) {
@@ -346,62 +333,86 @@ function textLines(input: string) {
     .slice(0, 500);
 }
 
+function addressEvidence(records: { address: string; ttl: number }[]) {
+  return records.map(({ address, ttl }) => ({ address, ttlSeconds: ttl }));
+}
+
+function emptyDnsEvidence(outcome: string) {
+  return hasConclusiveDnsOutcome(outcome) ? "No records returned" : `Lookup unavailable (${outcome})`;
+}
+
 async function runDnsLookup(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
-  const [a, aaaa, mx, ns, txt] = await Promise.allSettled([
-    dns.resolve4(host),
-    dns.resolve6(host),
-    dns.resolveMx(host),
-    dns.resolveNs(host),
-    dns.resolveTxt(host)
+  const [a, aaaa, mx, ns, txt] = await Promise.all([
+    readDnsRecords(dns.resolve4(host, { ttl: true })),
+    readDnsRecords(dns.resolve6(host, { ttl: true })),
+    readDnsRecords(dns.resolveMx(host)),
+    readDnsRecords(dns.resolveNs(host)),
+    readDnsRecords(dns.resolveTxt(host)),
   ]);
 
-  const aRecords = settledValues(a);
-  const aaaaRecords = settledValues(aaaa);
-  const mxRecords = settledValues(mx)
+  const mxRecords = mx.records
     .sort((left, right) => left.priority - right.priority)
-    .map((record) => `${record.priority} ${record.exchange}`);
-  const nsRecords = settledValues(ns);
-  const txtRecords = flattenTxt(settledValues(txt)).slice(0, 10);
-  const total = aRecords.length + aaaaRecords.length + mxRecords.length + nsRecords.length + txtRecords.length;
+    .map((record) => `${record.priority} ${record.exchange || "."}`);
+  const outcomes = [
+    { recordType: "A", outcome: a.outcome },
+    { recordType: "AAAA", outcome: aaaa.outcome },
+    { recordType: "MX", outcome: mx.outcome },
+    { recordType: "NS", outcome: ns.outcome },
+    { recordType: "TXT", outcome: txt.outcome },
+  ];
+  const unavailable = outcomes.filter(({ outcome }) => !hasConclusiveDnsOutcome(outcome)).length;
+  const total = a.records.length + aaaa.records.length + mx.records.length + ns.records.length + txt.records.length;
+  const summary = unavailable === outcomes.length
+    ? `The DNS lookups for ${host} did not return usable results.`
+    : unavailable
+      ? `The resolver returned ${total} records for ${host}. ${unavailable} of ${outcomes.length} record types could not be checked.`
+      : `The resolver returned ${total} records for ${host} across the five queried record types.`;
 
   return result({
     tool,
     title,
     target: host,
-    status: total ? "ok" : "warning",
-    summary: total ? `Found ${total} public DNS record signal(s) for ${host}.` : `No common public DNS records were found for ${host}.`,
+    status: unavailable === outcomes.length ? "error" : unavailable || !total ? "warning" : "ok",
+    summary,
     details: [
-      { label: "A records", value: aRecords.length ? aRecords : "None found" },
-      { label: "AAAA records", value: aaaaRecords.length ? aaaaRecords : "None found" },
-      { label: "MX records", value: mxRecords.length ? mxRecords : "None found" },
-      { label: "NS records", value: nsRecords.length ? nsRecords : "None found" },
-      { label: "TXT records", value: txtRecords.length ? txtRecords : "None found" }
+      { label: "Resolver outcomes", value: outcomes },
+      { label: "A records", value: a.records.length ? addressEvidence(a.records) : emptyDnsEvidence(a.outcome) },
+      { label: "AAAA records", value: aaaa.records.length ? addressEvidence(aaaa.records) : emptyDnsEvidence(aaaa.outcome) },
+      { label: "MX records", value: mxRecords.length ? mxRecords : emptyDnsEvidence(mx.outcome) },
+      { label: "NS records", value: ns.records.length ? ns.records : emptyDnsEvidence(ns.outcome) },
+      { label: "TXT records", value: txt.records.length ? flattenTxt(txt.records).slice(0, 10) : emptyDnsEvidence(txt.outcome) },
     ]
   });
 }
 
 async function runDnsRecordLookup(tool: string, title: string, input: string, recordType: "A" | "AAAA" | "CNAME" | "NS" | "TXT"): Promise<ToolResult> {
-  const host = normalizeHostname(input);
-  const records =
+  const dnsOwner = recordType === "CNAME" || recordType === "TXT" ? parseUnderscoredDnsOwner(input) : null;
+  const host = dnsOwner ?? normalizeHostname(input);
+  const lookup =
     recordType === "A"
-      ? await dns.resolve4(host).catch(() => [])
+      ? await readDnsRecords(dns.resolve4(host, { ttl: true }).then(addressEvidence))
       : recordType === "AAAA"
-        ? await dns.resolve6(host).catch(() => [])
+        ? await readDnsRecords(dns.resolve6(host, { ttl: true }).then(addressEvidence))
         : recordType === "CNAME"
-          ? await dns.resolveCname(host).catch(() => [])
+          ? await readDnsRecords(dns.resolveCname(host))
           : recordType === "NS"
-            ? await dns.resolveNs(host).catch(() => [])
-            : flattenTxt(await dns.resolveTxt(host).catch(() => []));
+            ? await readDnsRecords(dns.resolveNs(host))
+            : await readDnsRecords(dns.resolveTxt(host).then(flattenTxt));
+  const { records, outcome } = lookup;
+  const conclusive = hasConclusiveDnsOutcome(outcome);
 
   return result({
     tool,
     title,
     target: host,
-    status: records.length ? "ok" : "warning",
-    summary: records.length ? `${host} publishes ${records.length} ${recordType} record(s).` : `${host} does not publish ${recordType} records.`,
+    status: records.length ? "ok" : conclusive ? "warning" : "error",
+    summary: records.length
+      ? `The resolver returned ${records.length} ${recordType} record(s) for ${host}.`
+      : `The ${recordType} lookup for ${host} returned ${outcome}.`,
     details: [
-      { label: `${recordType} records`, value: records.length ? records.slice(0, 20) : "No records found" },
+      { label: "Resolver outcome", value: outcome },
+      { label: `${recordType} records`, value: records.length ? records.slice(0, 20) : emptyDnsEvidence(outcome) },
       {
         label: "Operational note",
         value:
@@ -417,15 +428,17 @@ async function runDnsRecordLookup(tool: string, title: string, input: string, re
 
 async function runSoaLookup(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
-  const record = await dns.resolveSoa(host).catch(() => null);
+  const { records, outcome } = await readDnsRecords(dns.resolveSoa(host).then(record => [record]));
+  const [record] = records;
 
   return result({
     tool,
     title,
     target: host,
-    status: record ? "ok" : "warning",
-    summary: record ? `${host} publishes an SOA record with serial ${record.serial}.` : `${host} does not return an SOA record.`,
+    status: record ? "ok" : hasConclusiveDnsOutcome(outcome) ? "warning" : "error",
+    summary: record ? `The resolver returned SOA serial ${record.serial} for ${host}.` : `The SOA lookup for ${host} returned ${outcome}.`,
     details: [
+      { label: "Resolver outcome", value: outcome },
       {
         label: "SOA record",
         value: record
@@ -440,62 +453,81 @@ async function runSoaLookup(tool: string, title: string, input: string): Promise
                 minttl: record.minttl
               }
             ]
-          : "No SOA record found"
+          : emptyDnsEvidence(outcome)
       },
-      { label: "Operational note", value: "Check serial and timers during DNS migrations, delegation changes, and zone transfer troubleshooting." }
+      { label: "Operational note", value: "Timer values are in seconds. SOA MINIMUM is used with the SOA TTL for negative caching." }
     ]
   });
 }
 
 async function runSrvLookup(tool: string, title: string, params: Record<string, string | number | boolean>): Promise<ToolResult> {
   const service = validateDnsPrefix(textParam(params, "service", "_sip"), "service name");
-  const protocol = textParam(params, "protocol", "_tcp") === "_udp" ? "_udp" : "_tcp";
+  if (!service.startsWith("_") || service.includes(".") || service.length > 63) {
+    throw new Error("Enter one service label beginning with an underscore, such as _sip.");
+  }
+  const protocol = textParam(params, "protocol", "_tcp");
+  if (protocol !== "_tcp" && protocol !== "_udp") throw new Error("Choose TCP or UDP for the SRV protocol.");
   const domain = normalizeHostname(textParam(params, "domain"));
   const lookupName = `${service}.${protocol}.${domain}`;
-  const records = await dns.resolveSrv(lookupName).catch(() => []);
+  if (net.isIP(domain) || lookupName.length > 253) throw new Error("Enter a domain that forms a valid SRV owner name.");
+  const { records, outcome } = await readDnsRecords(dns.resolveSrv(lookupName));
+  const rootTargets = records.filter(({ name }) => name === "." || !name).length;
+  const observation = !records.length ? `The SRV lookup for ${lookupName} returned ${outcome}.`
+    : rootTargets && records.length === 1 ? "The SRV record uses the root target, which declares the service unavailable."
+      : rootTargets ? "The SRV answer mixes a root target with other records. Review the published configuration."
+        : `The resolver returned ${records.length} SRV record(s) for ${lookupName}.`;
 
   return result({
     tool,
     title,
     target: lookupName,
-    status: records.length ? "ok" : "warning",
-    summary: records.length ? `${lookupName} has ${records.length} SRV record(s).` : `${lookupName} does not publish SRV records.`,
+    status: !hasConclusiveDnsOutcome(outcome) ? "error" : records.length && !rootTargets ? "ok" : "warning",
+    summary: observation,
     details: [
+      { label: "Resolver outcome", value: outcome },
       {
         label: "SRV records",
         value: records.length
           ? records
-              .sort((left, right) => left.priority - right.priority || left.weight - right.weight)
+              .sort((left, right) => left.priority - right.priority)
               .map((record) => ({
                 priority: record.priority,
                 weight: record.weight,
                 port: record.port,
-                name: record.name
+                name: record.name || "."
               }))
-          : "No SRV records found"
-      }
+          : emptyDnsEvidence(outcome)
+      },
+      { label: "Verification scope", value: "Rows are grouped by priority. Clients choose among equal priorities using the relative weights. This lookup does not connect to targets." },
     ]
   });
 }
 
 async function runDnssecDsCheck(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
-  const records = (await dns.resolve(host, "DS").catch(() => [])) as unknown[];
-  const rows = toDetailRows(records);
+  const reply = await readDnsJson("https://dns.google/resolve", host, 43);
+  const outcome = dnsReplyStatus(reply);
+  const rows = reply?.truncated ? [] : parseDsRecords(reply?.records ?? []);
+  const parsedAll = rows.length > 0 && rows.length === reply?.records.length;
+  const noRecord = outcome === "NODATA" || outcome === "NXDOMAIN";
 
   return result({
     tool,
     title,
     target: host,
-    status: rows.length ? "ok" : "warning",
-    summary: rows.length ? `${host} publishes ${rows.length} DNSSEC DS record(s).` : `${host} does not publish DS records at the parent zone.`,
+    status: parsedAll ? "ok" : noRecord || rows.length ? "warning" : "error",
+    summary: rows.length
+      ? `Google Public DNS returned ${rows.length} readable DS record(s) for ${host}.`
+      : noRecord
+        ? `Google Public DNS returned ${outcome} for the DS query for ${host}.`
+        : `The DS lookup for ${host} did not return a usable answer.`,
     details: [
-      { label: "DS records", value: rows.length ? rows : "No DS records found" },
+      { label: "Resolver outcome", value: outcome },
+      { label: "DS records", value: rows.length ? rows : "No readable DS records" },
+      { label: "Resolver AD flag", value: reply?.authenticated ?? "Not reported" },
       {
-        label: "Recommendation",
-        value: rows.length
-          ? "Confirm DS records match the active DNSKEY material and registrar/DNS provider process."
-          : "If DNSSEC is required, validate signing status and publish DS records through the registrar or parent zone."
+        label: "Verification scope",
+        value: "This lookup inspects parent-side DS responses. Verify the active DNSKEY and full authentication chain separately."
       }
     ]
   });
@@ -503,24 +535,39 @@ async function runDnssecDsCheck(tool: string, title: string, input: string): Pro
 
 async function runMxLookup(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
-  const records = await dns
+  const lookup = await dns
     .resolveMx(host)
-    .then((items) => items.sort((left, right) => left.priority - right.priority))
-    .catch(() => []);
+    .then((items) => ({ records: items.sort((left, right) => left.priority - right.priority), outcome: items.length ? "NOERROR" : "NODATA" }))
+    .catch((error: unknown) => ({ records: [], outcome: dnsLookupFailure(dnsErrorCode(error)) }));
+  const { records, outcome } = lookup;
+  const emptyExchanges = records.filter(record => isNullMailExchange(record.exchange));
+  const nullMx = records.length === 1 && emptyExchanges[0]?.priority === 0;
+  const badMxSet = !nullMx && emptyExchanges.length > 0;
+  const queryFailed = !["NOERROR", "NODATA", "NXDOMAIN"].includes(outcome);
 
   return result({
     tool,
     title,
     target: host,
-    status: records.length ? "ok" : "warning",
-    summary: records.length ? `${host} has ${records.length} MX record(s).` : `${host} does not publish MX records.`,
+    status: queryFailed ? "error" : records.length === 0 || badMxSet ? "warning" : "ok",
+    summary: nullMx
+      ? `${host} publishes a null MX and declares that it accepts no email.`
+      : badMxSet
+        ? `${host} returned an invalid null MX configuration.`
+        : records.length
+          ? `${host} has ${records.length} MX record(s) in preference order.`
+          : `The MX lookup for ${host} returned ${outcome}.`,
     details: [
+      { label: "Resolver outcome", value: outcome },
       {
         label: "Mail exchangers",
         value: records.length
-          ? records.map((record) => ({ priority: record.priority, exchange: record.exchange }))
-          : "No MX records found"
-      }
+          ? records.map((record) => ({ priority: record.priority, exchange: record.exchange || "." }))
+          : "No MX records returned"
+      },
+      { label: "Delivery note", value: outcome === "NODATA"
+        ? "SMTP may fall back to the domain’s address records when there is no MX. This lookup does not verify delivery."
+        : "This lookup shows DNS records only. An ordinary MX record does not prove that mail is accepted." },
     ]
   });
 }
@@ -528,28 +575,29 @@ async function runMxLookup(tool: string, title: string, input: string): Promise<
 async function runSpfDmarc(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
   const [txt, dmarcTxt] = await Promise.allSettled([dns.resolveTxt(host), dns.resolveTxt(`_dmarc.${host}`)]);
-  const txtRecords = flattenTxt(settledValues(txt));
-  const dmarcRecords = flattenTxt(settledValues(dmarcTxt));
-  const spf = txtRecords.find((record) => record.toLowerCase().startsWith("v=spf1"));
-  const dmarc = dmarcRecords.find((record) => record.toLowerCase().startsWith("v=dmarc1"));
-  const dmarcPolicy = dmarc?.match(/p=([^;\s]+)/i)?.[1]?.toLowerCase() || "missing";
-  const strongPolicy = ["quarantine", "reject"].includes(dmarcPolicy);
-  const status = spf && dmarc && strongPolicy ? "ok" : spf || dmarc ? "warning" : "error";
+  const spf = flattenTxt(settledValues(txt)).filter(record => /^v=spf1(?:\s|$)/i.test(record));
+  const dmarc = inspectDmarcRecords(flattenTxt(settledValues(dmarcTxt)));
+  const spfOutcome = txt.status === "fulfilled" ? "NOERROR" : dnsLookupFailure(dnsErrorCode(txt.reason));
+  const dmarcOutcome = dmarcTxt.status === "fulfilled" ? "NOERROR" : dnsLookupFailure(dnsErrorCode(dmarcTxt.reason));
+  const status = spf.length === 1 && dmarc.requestsEnforcement ? "ok" : spf.length || dmarc.candidates.length ? "warning" : "error";
 
   return result({
     tool,
     title,
     target: host,
     status,
-    summary:
-      spf && dmarc
-        ? `${host} publishes SPF and DMARC. DMARC policy is ${dmarcPolicy}.`
-        : `${host} is missing ${!spf && !dmarc ? "SPF and DMARC" : !spf ? "SPF" : "DMARC"} records.`,
+    summary: `Found ${spf.length} SPF and ${dmarc.candidates.length} DMARC candidate record(s) for ${host}.`,
     details: [
-      { label: "SPF record", value: spf || "Missing" },
-      { label: "DMARC record", value: dmarc || "Missing" },
-      { label: "DMARC policy", value: dmarcPolicy },
-      { label: "Recommendation", value: strongPolicy ? "Policy is enforcement-ready." : "Move toward quarantine or reject after monitoring." }
+      { label: "TXT resolver outcomes", value: [{ spf: spfOutcome, dmarc: dmarcOutcome }] },
+      { label: "SPF records", value: spf.length ? spf : "None returned" },
+      { label: "SPF observation", value: spf.length > 1 ? "Multiple SPF records were returned. Publish one SPF record for this owner." : "This check does not evaluate SPF mechanisms against a sending IP." },
+      { label: "DMARC records", value: dmarc.candidates.length ? dmarc.candidates : "None returned at the queried owner" },
+      { label: "Requested DMARC treatment", value: dmarc.requestedTreatment },
+      { label: "DMARC observation", value: dmarc.warning || (
+        dmarc.hasLegacySampling
+          ? "A legacy pct= value was published. Receiver treatment may vary."
+          : "The lookup checks the exact DNS owner. Verify policy discovery and message alignment separately."
+      ) },
     ]
   });
 }
@@ -558,81 +606,125 @@ async function runDkimCheck(tool: string, title: string, params: Record<string, 
   const selector = validateDnsPrefix(textParam(params, "selector", "default"), "DKIM selector");
   const domain = normalizeHostname(textParam(params, "domain"));
   const lookupName = `${selector}._domainkey.${domain}`;
-  const records = flattenTxt(await dns.resolveTxt(lookupName).catch(() => []));
-  const dkim = records.find((record) => /(^|;\s*)v=dkim1/i.test(record) || /(^|;\s*)p=/i.test(record));
+  const lookup = await dns.resolveTxt(lookupName)
+    .then(records => ({ records: flattenTxt(records), outcome: records.length ? "NOERROR" : "NODATA" }))
+    .catch((error: unknown) => ({ records: [], outcome: dnsLookupFailure(dnsErrorCode(error)) }));
+  const { status, selected } = inspectDkimRecords(lookup.records);
+  const findings = {
+    published: "A DKIM key is published. Validate a signed message to confirm signing and alignment.",
+    revoked: "The selector has an empty p= value and explicitly revokes its key.",
+    multiple: "Multiple candidate DKIM records were returned. Publish one key record per selector.",
+    invalid: "The DKIM candidate has a missing, duplicate, or invalidly encoded p= value.",
+    missing: "No candidate DKIM key was returned for this selector.",
+  };
+  const queryFailed = !["NOERROR", "NODATA", "NXDOMAIN"].includes(lookup.outcome);
 
   return result({
     tool,
     title,
     target: lookupName,
-    status: dkim ? "ok" : "warning",
-    summary: dkim ? `${lookupName} publishes a DKIM signing record.` : `${lookupName} does not return a DKIM record.`,
+    status: queryFailed ? "error" : status === "published" ? "ok" : "warning",
+    summary: queryFailed ? `The DKIM lookup for ${lookupName} returned ${lookup.outcome}.` : findings[status],
     details: [
-      { label: "DKIM record", value: dkim || "Missing" },
-      { label: "TXT records", value: records.length ? records.slice(0, 5) : "No TXT records found" },
-      { label: "Recommendation", value: dkim ? "Confirm selector ownership and key rotation process." : "Confirm the active mail platform selector and publish the DKIM TXT record." }
+      { label: "Resolver outcome", value: lookup.outcome },
+      { label: "DKIM candidate records", value: selected.length ? selected.slice(0, 5) : "None returned" },
+      { label: "TXT records", value: lookup.records.length ? lookup.records.slice(0, 5) : "No TXT records returned" },
     ]
   });
 }
 
 async function runDmarcAnalyzer(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
-  const records = flattenTxt(await dns.resolveTxt(`_dmarc.${host}`).catch(() => []));
-  const dmarc = records.find((record) => record.toLowerCase().startsWith("v=dmarc1"));
-  const tags = parseTagRecord(dmarc);
-  const policy = String(tags.p || "missing").toLowerCase();
-  const enforced = ["quarantine", "reject"].includes(policy);
+  const lookupName = `_dmarc.${host}`;
+  const lookup = await dns.resolveTxt(lookupName)
+    .then(records => ({ records: flattenTxt(records), outcome: records.length ? "NOERROR" : "NODATA" }))
+    .catch((error: unknown) => ({ records: [], outcome: dnsLookupFailure(dnsErrorCode(error)) }));
+  const dmarc = inspectDmarcRecords(lookup.records);
+  const { tags, policy, testing, legacyPct } = dmarc;
 
   return result({
     tool,
     title,
-    target: `_dmarc.${host}`,
-    status: dmarc ? (enforced ? "ok" : "warning") : "error",
-    summary: dmarc ? `${host} DMARC policy is ${policy}.` : `${host} does not publish a DMARC policy record.`,
+    target: lookupName,
+    status: dmarc.requestsEnforcement ? "ok" : dmarc.candidates.length ? "warning" : "error",
+    summary: dmarc.warning || (dmarc.valid
+      ? `${lookupName} requests ${dmarc.requestedTreatment} under RFC 9989.`
+      : `The lookup at ${lookupName} returned ${lookup.outcome} with no usable DMARC record.`),
     details: [
-      { label: "DMARC record", value: dmarc || "Missing" },
+      { label: "Resolver outcome", value: lookup.outcome },
+      { label: "DMARC records", value: dmarc.candidates.length ? dmarc.candidates : "None returned at the queried owner" },
       {
         label: "Parsed policy",
-        value: dmarc
+        value: dmarc.valid
           ? [
               {
-                policy,
+                policy: tags.p === undefined ? "none (default)" : policy,
+                testMode: testing === "y" ? "Requested" : "Off",
+                requestedTreatment: dmarc.requestedTreatment,
                 subdomainPolicy: String(tags.sp || "not set"),
-                percentage: String(tags.pct || "100"),
+                nonExistentSubdomainPolicy: String(tags.np || "not set"),
+                legacyPct: legacyPct ?? "not published",
                 aggregateReports: String(tags.rua || "not set"),
-                forensicReports: String(tags.ruf || "not set"),
-                dkimAlignment: String(tags.adkim || "relaxed"),
-                spfAlignment: String(tags.aspf || "relaxed")
+                failureReports: String(tags.ruf || "not set"),
+                dkimAlignment: tags.adkim === "s" ? "strict" : "relaxed",
+                spfAlignment: tags.aspf === "s" ? "strict" : "relaxed",
               }
             ]
-          : "No DMARC tags found"
+          : "No single usable policy was returned"
       },
       {
-        label: "Recommendation",
-        value: enforced ? "Policy is in enforcement mode. Keep monitoring reports and alignment." : "Use aggregate reporting, then move from none toward quarantine or reject."
-      }
+        label: "Interpretation",
+        value: legacyPct === undefined
+          ? "The RFC 9989 test flag reduces the requested assessment by one level. Receiving systems can apply local policy."
+          : "The published pct= tag is legacy sampling. RFC 9989 uses t= for test mode. Receiver behavior can vary."
+      },
+      { label: "Verification scope", value: "This tool checks the exact DNS owner. It does not discover inherited policy or evaluate individual messages." },
     ]
   });
 }
 
 async function runBimiCheck(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
+  if (net.isIP(host)) throw new Error("Enter a domain name for the BIMI lookup.");
   const lookupName = `default._bimi.${host}`;
-  const records = flattenTxt(await dns.resolveTxt(lookupName).catch(() => []));
-  const bimi = records.find((record) => record.toLowerCase().startsWith("v=bimi1"));
-  const tags = parseTagRecord(bimi);
+  const { records, outcome } = await readDnsRecords(dns.resolveTxt(lookupName).then(flattenTxt));
+  const candidates = records.filter(record => /^v=bimi1(?:\s*;|$)/i.test(record.trim()));
+  const single = candidates.length === 1;
+  const declarationFields = single
+    ? candidates[0].split(";").map(part => part.split("=")[0].trim().toLowerCase())
+    : [];
+  const duplicateField = ["v", "l", "a"].some(name => declarationFields.filter(field => field === name).length > 1);
+  const tags = single ? parseTagRecord(candidates[0]) : {};
+  const httpsAsset = (value: string) => {
+    if (!/^https:\/\//i.test(value) || /\s/.test(value)) return false;
+    try {
+      const url = new URL(value);
+      return Boolean(url.hostname && !url.username && !url.password && !url.hash);
+    } catch {
+      return false;
+    }
+  };
+  const validLogo = httpsAsset(tags.l ?? "");
+  const validCertificate = !tags.a || httpsAsset(tags.a);
+  const conclusive = hasConclusiveDnsOutcome(outcome);
+  const observation = !candidates.length ? `The BIMI lookup returned ${outcome} without a matching default record.`
+    : !single ? "Multiple default BIMI records were returned."
+      : duplicateField ? "The BIMI record repeats a version, logo or certificate field."
+        : !validLogo ? "The record has no usable HTTPS logo URL."
+          : !validCertificate ? "The record has an HTTPS logo URL and an invalid certificate URL."
+            : "The default BIMI record declares an HTTPS logo URL.";
 
   return result({
     tool,
     title,
     target: lookupName,
-    status: bimi && tags.l ? "ok" : bimi ? "warning" : "warning",
-    summary: bimi ? `${host} publishes a BIMI record.` : `${host} does not publish a default BIMI record.`,
+    status: !conclusive ? "error" : single && !duplicateField && validLogo && validCertificate ? "ok" : "warning",
+    summary: observation,
     details: [
-      { label: "BIMI record", value: bimi || "Missing" },
+      { label: "BIMI record", value: candidates.length === 1 ? candidates[0] : candidates.length ? candidates : emptyDnsEvidence(outcome) },
       {
         label: "Parsed BIMI",
-        value: bimi
+        value: single && !duplicateField
           ? [
               {
                 version: String(tags.v || "BIMI1"),
@@ -640,32 +732,38 @@ async function runBimiCheck(tool: string, title: string, input: string): Promise
                 authorityCertificate: String(tags.a || "not set")
               }
             ]
-          : "No BIMI tags found"
+          : "No unambiguous BIMI declaration returned"
       },
-      { label: "Recommendation", value: "BIMI typically depends on DMARC enforcement and a valid SVG logo/VMC process." }
+      { label: "Resolver outcome", value: outcome },
+      { label: "Verification scope", value: "This checks the declaration and URL syntax. It does not retrieve assets, verify certificates or DMARC, or predict inbox display." },
     ]
   });
 }
 
 async function runReverseDns(tool: string, title: string, input: string): Promise<ToolResult> {
-  const ip = normalizeHostname(input);
-  if (!net.isIP(ip)) throw new Error("Enter one public IP address for reverse DNS lookup.");
-  const records = await dns.reverse(ip).catch(() => []);
+  const ip = parsePublicPtrAddress(input);
+  const { records, outcome } = await dns.reverse(ip)
+    .then(records => ({ records, outcome: records.length ? "NOERROR" : "NODATA" }))
+    .catch((error: unknown) => ({ records: [], outcome: dnsLookupFailure(dnsErrorCode(error)) }));
+  const noRecord = outcome === "NXDOMAIN" || outcome === "NODATA";
 
   return result({
     tool,
     title,
     target: ip,
-    status: records.length ? "ok" : "warning",
-    summary: records.length ? `${ip} has ${records.length} PTR record(s).` : `${ip} does not return a PTR record.`,
+    status: records.length ? "ok" : noRecord ? "warning" : "error",
+    summary: records.length ? `${ip} has ${records.length} PTR record(s).` : `The PTR lookup for ${ip} returned ${outcome}.`,
     details: [
       { label: "IP address", value: ip },
-      { label: "PTR records", value: records.length ? records : "No PTR records found" },
+      { label: "PTR records", value: records.length ? records : "No PTR records returned" },
+      { label: "Resolver outcome", value: outcome },
       {
         label: "Operational note",
         value: records.length
           ? "Reverse DNS is present. Confirm it matches the service, mail, or provider ownership expectation."
-          : "Missing PTR can affect mail reputation, provider identification, and some allowlisting workflows."
+          : noRecord
+            ? "A missing PTR can affect mail reputation. Ask the address provider which reverse name it publishes."
+            : "Retry the lookup before treating PTR as missing."
       }
     ]
   });
@@ -673,93 +771,61 @@ async function runReverseDns(tool: string, title: string, input: string): Promis
 
 async function runCaaCheck(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
-  const records = await dns.resolveCaa(host).catch(() => []);
-  const rows = records.flatMap((record) => {
-    const values: Record<string, string | number | boolean>[] = [];
-    const tags = ["issue", "issuewild", "iodef", "contactemail", "contactphone"] as const;
-    for (const tag of tags) {
-      const value = record[tag];
-      if (value) values.push({ tag, value, critical: record.critical });
-    }
-    return values;
-  });
+  const { records, outcome } = await readDnsRecords(dns.resolveCaa(host));
+  const rows = records.flatMap(({ critical, ...properties }) => Object.entries(properties)
+    .flatMap(([tag, value]) => typeof value === "string" ? [{ tag, value, critical }] : []));
 
   return result({
     tool,
     title,
     target: host,
-    status: rows.length ? "ok" : "warning",
+    status: rows.length ? "ok" : hasConclusiveDnsOutcome(outcome) ? "warning" : "error",
     summary: rows.length
-      ? `${host} publishes ${rows.length} CAA authorization signal(s).`
-      : `${host} does not publish CAA records.`,
+      ? `The resolver returned ${rows.length} CAA property value(s) for ${host}.`
+      : `The CAA lookup for ${host} returned ${outcome} without readable property values.`,
     details: [
-      { label: "CAA records", value: rows.length ? rows : "No CAA records found" },
+      { label: "Resolver outcome", value: outcome },
+      { label: "CAA records", value: rows.length ? rows : emptyDnsEvidence(outcome) },
       {
-        label: "Recommendation",
-        value: rows.length
-          ? "Confirm the listed certificate authorities match your certificate governance and renewal process."
-          : "Consider CAA records to reduce unexpected certificate issuance risk."
+        label: "Verification scope",
+        value: "This shows the queried owner’s CAA properties. The effective issuance policy can depend on inherited records and how issuers handle each property."
       }
     ]
   });
 }
 
 async function runRedirectChain(tool: string, title: string, input: string): Promise<ToolResult> {
-  let currentUrl = new URL(/^https?:\/\//i.test(input.trim()) ? input.trim() : `https://${input.trim()}`);
-  if (!["http:", "https:"].includes(currentUrl.protocol)) throw new Error("Only HTTP and HTTPS URLs are supported.");
-
-  const hops: Record<string, string | number | boolean>[] = [];
-  const visited = new Set<string>();
-  let downgraded = false;
-
-  for (let index = 0; index < 8; index += 1) {
-    const host = normalizeHostname(currentUrl.href, { allowUrl: true });
-    await assertPublicResolvedHost(host);
-    if (visited.has(currentUrl.href)) throw new Error("Redirect loop detected.");
-    visited.add(currentUrl.href);
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    try {
-      const response = await fetch(currentUrl, {
-        method: "GET",
-        redirect: "manual",
-        signal: controller.signal,
-        headers: { "user-agent": "QuantumCrafters-Network-Tool/1.0" }
-      });
-      const location = response.headers.get("location") || "";
-      hops.push({
-        hop: index + 1,
-        status: response.status,
-        url: currentUrl.href,
-        location: location || "Final response"
-      });
-
-      if (response.status >= 300 && response.status < 400 && location) {
-        const nextUrl = new URL(location, currentUrl);
-        if (currentUrl.protocol === "https:" && nextUrl.protocol === "http:") downgraded = true;
-        currentUrl = nextUrl;
-        continue;
-      }
-      break;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  const finalUrl = String(hops[hops.length - 1]?.url || currentUrl.href);
+  const { response, hops, end } = await readPublicWeb(webToolUrl(input), { follow: true });
+  const rows = hops.map(({ url, status, headers }, index) => ({
+    hop: index + 1,
+    status,
+    url: url.href,
+    location: headers.get("location") || "No Location header"
+  }));
+  const downgraded = hops.some(({ url }, index) => hops[index - 1]?.url.protocol === "https:" && url.protocol === "http:");
+  const hostnameChanged = hops.some(({ url }) => url.hostname !== hops[0].url.hostname);
+  const finalUrl = response.url.href;
+  const failure = end !== "response" || (response.status >= 300 && response.status !== 304);
   const longChain = hops.length > 4;
-  const status = downgraded || longChain ? "warning" : "ok";
-
+  const endDescription = {
+    response: `HTTP ${response.status}`,
+    loop: "Repeated redirect destination",
+    "redirect-limit": "Redirect limit reached before a final response",
+    "invalid-redirect": "Unsupported redirect destination",
+    "insecure-redirect": "Redirect left HTTPS"
+  }[end];
   return result({
     tool,
     title,
     target: finalUrl,
-    status,
-    summary: `Observed ${hops.length} HTTP response hop(s). Final URL: ${finalUrl}`,
+    status: failure || downgraded || longChain ? "warning" : "ok",
+    summary: `Observed ${hops.length} HTTP response(s). ${endDescription}.`,
     details: [
-      { label: "Redirect hops", value: hops },
+      { label: "Redirect hops", value: rows },
+      { label: "Last observed URL", value: finalUrl },
+      { label: "End of chain", value: endDescription },
       { label: "Long chain", value: longChain },
+      { label: "Hostname changed", value: hostnameChanged },
       { label: "HTTPS to HTTP downgrade", value: downgraded },
       {
         label: "Recommendation",
@@ -767,100 +833,77 @@ async function runRedirectChain(tool: string, title: string, input: string): Pro
           ? "Remove HTTPS-to-HTTP downgrades and keep the landing path encrypted."
           : longChain
             ? "Shorten redirects to reduce latency, crawl waste, and troubleshooting ambiguity."
-            : "Redirect path is concise from this diagnostic edge."
+            : failure
+              ? "Review the last response and its Location header."
+              : "Confirm any hostname changes against the intended destination."
       }
     ]
   });
 }
 
 async function runSubnetCalculator(tool: string, title: string, input: string): Promise<ToolResult> {
-  const [ipRaw, prefixRaw] = input.trim().split("/");
-  const parts = ipv4Parts(ipRaw || "");
-  const prefix = Number(prefixRaw);
-  if (!parts || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    throw new Error("Enter IPv4 CIDR notation such as 192.168.10.0/24.");
-  }
-
-  const ip = ipv4ToInt(parts);
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  const wildcard = (~mask) >>> 0;
-  const network = (ip & mask) >>> 0;
-  const broadcast = (network | wildcard) >>> 0;
+  const range = parseIpv4Cidr(input);
+  const { prefix } = range;
   const total = 2 ** (32 - prefix);
   const usable = prefix === 32 ? 1 : prefix === 31 ? 2 : Math.max(total - 2, 0);
-  const firstHost = prefix >= 31 ? network : network + 1;
-  const lastHost = prefix >= 31 ? broadcast : broadcast - 1;
+  const firstHost = prefix >= 31 ? range.start : range.start + 1;
+  const lastHost = prefix >= 31 ? range.end : range.end - 1;
 
   return result({
     tool,
     title,
-    target: `${intToIpv4(network)}/${prefix}`,
+    target: range.canonical,
     status: "ok",
-    summary: `${input.trim()} maps to network ${intToIpv4(network)}/${prefix} with ${usable} usable host address(es).`,
+    summary: `${range.input} maps to ${range.canonical} with ${usable} usable host address(es).`,
     details: [
-      { label: "Network address", value: intToIpv4(network) },
-      { label: "Subnet mask", value: intToIpv4(mask) },
-      { label: "Wildcard mask", value: intToIpv4(wildcard) },
-      { label: "Broadcast address", value: intToIpv4(broadcast) },
+      { label: "Network address", value: range.network },
+      { label: "Subnet mask", value: range.mask },
+      { label: "Wildcard mask", value: range.wildcard },
+      { label: "Broadcast address", value: prefix >= 31 ? "No dedicated subnet broadcast address" : range.broadcast },
       { label: "Usable host range", value: `${intToIpv4(firstHost)} - ${intToIpv4(lastHost)}` },
       { label: "Total addresses", value: total },
       { label: "Usable host addresses", value: usable },
-      { label: "Private, loopback, multicast, or reserved", value: isPrivateIpv4(intToIpv4(network)) }
+      { label: "Network address is private, loopback, multicast, or reserved", value: isPrivateIpv4(range.network) },
+      ...(prefix === 31 ? [{ label: "Usage", value: "Both addresses are usable on RFC 3021 point-to-point links." }] : [])
     ]
   });
 }
 
 async function runHttpHeaders(tool: string, title: string, input: string): Promise<ToolResult> {
-  const inputUrl = new URL(/^https?:\/\//i.test(input.trim()) ? input.trim() : `https://${input.trim()}`);
-  if (!["http:", "https:"].includes(inputUrl.protocol)) throw new Error("Only HTTP and HTTPS URLs are supported.");
-  const host = normalizeHostname(inputUrl.href, { allowUrl: true });
-  await assertPublicResolvedHost(host);
+  const inputUrl = webToolUrl(input);
+  const { response, end } = await readPublicWeb(inputUrl, { follow: true });
+  const wanted = [
+    "strict-transport-security",
+    "content-security-policy",
+    "x-frame-options",
+    "x-content-type-options",
+    "referrer-policy",
+    "permissions-policy"
+  ];
+  const observed = wanted.map(name => ({ header: name, value: response.headers.get(name) || "Missing" }));
+  const missing = observed.filter(item => item.value === "Missing").length;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch(inputUrl, {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: { "user-agent": "QuantumCrafters-Network-Tool/1.0" }
-    });
-    const wanted = [
-      "strict-transport-security",
-      "content-security-policy",
-      "x-frame-options",
-      "x-content-type-options",
-      "referrer-policy",
-      "permissions-policy"
-    ];
-    const observed = wanted.map((name) => ({ header: name, value: response.headers.get(name) || "Missing" }));
-    const missing = observed.filter((item) => item.value === "Missing").map((item) => item.header);
-
-    return result({
-      tool,
-      title,
-      target: inputUrl.href,
-      status: missing.length ? "warning" : "ok",
-      summary: missing.length
-        ? `${missing.length} important security header(s) were not observed.`
-        : "Core HTTP security headers were observed.",
-      details: [
-        { label: "HTTP status", value: response.status },
-        { label: "Final URL", value: response.url },
-        { label: "Security headers", value: observed },
-        { label: "Server", value: response.headers.get("server") || "Not disclosed" }
-      ]
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  const complete = end === "response" && response.status >= 200 && response.status < 300;
+  return result({
+    tool,
+    title,
+    target: inputUrl.href,
+    status: !complete || missing ? "warning" : "ok",
+    summary: !complete ? "Review these headers on the observed response. A successful final document was not reached."
+      : missing ? `${missing} configured header(s) were not observed.` : "All headers in this checklist were observed.",
+    details: [
+      { label: "HTTP status", value: response.status },
+      { label: "Observed response URL", value: response.url.href },
+      { label: "Security headers", value: observed },
+      { label: "Scope", value: "Header presence is a checklist. This check does not validate directive values or browser enforcement." },
+      { label: "Server", value: response.headers.get("server") || "Not disclosed" }
+    ]
+  });
 }
 
 async function runHttpStatus(tool: string, title: string, input: string): Promise<ToolResult> {
-  const inputUrl = normalizeHttpUrl(input);
-  const host = normalizeHostname(inputUrl.href, { allowUrl: true });
-  await assertPublicResolvedHost(host);
-  const response = await fetchWithTimeout(inputUrl, { method: "GET", redirect: "manual" });
+  const inputUrl = webToolUrl(input);
+  const { response } = await readPublicWeb(inputUrl);
   const redirectLocation = response.headers.get("location") || "";
 
   return result({
@@ -872,21 +915,21 @@ async function runHttpStatus(tool: string, title: string, input: string): Promis
     details: [
       { label: "HTTP status", value: response.status },
       { label: "Status text", value: response.statusText || "No status text" },
+      { label: "Response URL", value: response.url.href },
       { label: "Redirect location", value: redirectLocation || "No redirect location" },
       { label: "Server", value: response.headers.get("server") || "Not disclosed" },
-      { label: "Cache-Control", value: response.headers.get("cache-control") || "Not set" }
+      { label: "Cache-Control", value: response.headers.get("cache-control") || "Not set" },
+      { label: "Scope", value: "Single HTTP response. Redirects are not followed." }
     ]
   });
 }
 
 async function runWebsiteAvailability(tool: string, title: string, input: string): Promise<ToolResult> {
-  const inputUrl = normalizeHttpUrl(input);
-  const host = normalizeHostname(inputUrl.href, { allowUrl: true });
-  await assertPublicResolvedHost(host);
-  const started = Date.now();
-  const response = await fetchWithTimeout(inputUrl, { method: "GET", redirect: "follow" }, 10_000);
-  const elapsedMs = Date.now() - started;
-  const available = response.status >= 200 && response.status < 400;
+  const inputUrl = webToolUrl(input);
+  const started = performance.now();
+  const { response, hops, end } = await readPublicWeb(inputUrl, { follow: true });
+  const elapsedMs = Math.round(performance.now() - started);
+  const available = end === "response" && response.status >= 200 && response.status < 300;
 
   return result({
     tool,
@@ -896,36 +939,38 @@ async function runWebsiteAvailability(tool: string, title: string, input: string
     summary: available ? `${inputUrl.href} responded in ${elapsedMs} ms.` : `${inputUrl.href} returned HTTP ${response.status} in ${elapsedMs} ms.`,
     details: [
       { label: "HTTP status", value: response.status },
-      { label: "Elapsed milliseconds", value: elapsedMs },
-      { label: "Final URL", value: response.url },
+      { label: "Time to final response headers (ms)", value: elapsedMs },
+      { label: "Observed response URL", value: response.url.href },
+      { label: "Responses observed", value: hops.length },
       { label: "Content-Type", value: response.headers.get("content-type") || "Not disclosed" },
-      { label: "Availability signal", value: available ? "Reachable with a successful response." : "Reachable, but the response should be reviewed." }
+      { label: "Availability signal", value: available ? "The endpoint returned a successful response from this location." : "The endpoint returned a response that needs review." },
+      { label: "Scope", value: "One observation from the QCS edge. Page rendering and ongoing uptime are not measured." }
     ]
   });
 }
 
 async function runHstsReadiness(tool: string, title: string, input: string): Promise<ToolResult> {
-  const host = normalizeHostname(input, { allowUrl: true });
-  await assertPublicResolvedHost(host);
-  const url = new URL(`https://${host}/`);
-  const response = await fetchWithTimeout(url, { method: "GET", redirect: "follow" });
+  const url = webToolUrl(input, "/", true);
+  const { response } = await readPublicWeb(url, { secureOnly: true });
   const hsts = response.headers.get("strict-transport-security") || "";
-  const maxAge = Number(hsts.match(/max-age=(\d+)/i)?.[1] || 0);
-  const includeSubDomains = /includesubdomains/i.test(hsts);
-  const preload = /preload/i.test(hsts);
-  const ready = maxAge >= 31_536_000 && includeSubDomains;
+  const { valid, maxAge, includeSubDomains, preload } = interpretHsts(hsts);
+  const ready = valid && maxAge >= 31_536_000 && includeSubDomains;
 
   return result({
     tool,
     title,
     target: url.href,
     status: ready ? "ok" : hsts ? "warning" : "error",
-    summary: hsts ? `${host} sends HSTS with max-age ${maxAge}.` : `${host} does not send an HSTS header.`,
+    summary: valid ? `${url.hostname} sends HSTS with max-age ${maxAge} seconds.`
+      : hsts ? "The observed HSTS header has invalid or ambiguous directives." : "The HTTPS response did not include an HSTS header.",
     details: [
+      { label: "Initial HTTPS status", value: response.status },
+      { label: "Redirect location", value: response.headers.get("location") || "No Location header" },
       { label: "HSTS header", value: hsts || "Missing" },
-      { label: "Max age seconds", value: maxAge },
+      { label: "Max age seconds", value: valid ? maxAge : "Unverified" },
       { label: "includeSubDomains", value: includeSubDomains },
       { label: "preload flag", value: preload },
+      { label: "Scope", value: "Only the requested host’s initial HTTPS response is assessed. A preload flag does not establish browser preload-list membership." },
       {
         label: "Recommendation",
         value: ready ? "HSTS is strong enough for many production baselines." : "Use HTTPS everywhere first, then set long max-age with includeSubDomains when safe."
@@ -935,78 +980,81 @@ async function runHstsReadiness(tool: string, title: string, input: string): Pro
 }
 
 async function runRobotsTxt(tool: string, title: string, input: string): Promise<ToolResult> {
-  const url = normalizeHttpUrl(input, "/robots.txt");
-  const host = normalizeHostname(url.href, { allowUrl: true });
-  await assertPublicResolvedHost(host);
-  const response = await fetchWithTimeout(url, { method: "GET", redirect: "follow" });
-  const text = response.ok ? await response.text() : "";
-  const disallowCount = (text.match(/^disallow:/gim) || []).length;
-  const sitemapCount = (text.match(/^sitemap:/gim) || []).length;
+  const url = webToolUrl(input, "/robots.txt");
+  const { response, end } = await readPublicWeb(url, { follow: true, readText: true });
+  const text = response.body?.toString("utf8") ?? "";
+  const plainText = isUtf8TextContentType(response.headers.get("content-type")) && !text.includes("\ufffd");
+  const { userAgents, allows, disallows, sitemaps } = robotsDirectives(plainText ? text : "");
+  const usable = end === "response" && response.status === 200 && plainText;
 
   return result({
     tool,
     title,
     target: url.href,
-    status: response.ok ? "ok" : "warning",
-    summary: response.ok ? `${host} publishes robots.txt with ${disallowCount} disallow rule(s).` : `${host} returned HTTP ${response.status} for robots.txt.`,
+    status: usable ? "ok" : "warning",
+    summary: usable ? `Observed a plain-text robots.txt with ${disallows} nonempty Disallow line(s).`
+      : `The robots.txt request returned HTTP ${response.status} without a confirmed plain-text file.`,
     details: [
       { label: "HTTP status", value: response.status },
-      { label: "File size bytes", value: text.length },
-      { label: "Disallow rules", value: disallowCount },
-      { label: "Sitemap references", value: sitemapCount },
-      { label: "Recommendation", value: response.ok ? "Review crawl rules before SEO migrations, staging exposure checks, or sensitive path reviews." : "Publish robots.txt when crawl guidance is required." }
+      { label: "Observed response URL", value: response.url.href },
+      { label: "File size bytes", value: response.body?.length ?? 0 },
+      { label: "User-agent lines", value: userAgents },
+      { label: "Allow lines", value: allows },
+      { label: "Nonempty Disallow lines", value: disallows },
+      { label: "Sitemap references", value: sitemaps },
+      { label: "Scope", value: "Counts displayed directives. User-agent selection and path precedence determine how individual crawlers apply them." }
     ]
   });
 }
 
 async function runSecurityTxt(tool: string, title: string, input: string): Promise<ToolResult> {
-  const base = normalizeHttpUrl(input, "/");
-  const host = normalizeHostname(base.href, { allowUrl: true });
-  await assertPublicResolvedHost(host);
+  const base = webToolUrl(input, "/", true);
   const candidates = [new URL("/.well-known/security.txt", base), new URL("/security.txt", base)];
   const attempts = [];
-  let foundText = "";
-  let foundUrl = "";
+  let found: { url: URL; bytes: number; report: ReturnType<typeof interpretSecurityTxt> } | undefined;
 
   for (const candidate of candidates) {
-    const response = await fetchWithTimeout(candidate, { method: "GET", redirect: "follow" }).catch(() => null);
-    attempts.push({ url: candidate.href, status: response?.status || "fetch failed" });
-    if (response?.ok) {
-      foundText = await response.text();
-      foundUrl = candidate.href;
+    const observation = await readPublicWeb(candidate, { follow: true, secureOnly: true, readText: true }).catch(() => null);
+    const response = observation?.response;
+    attempts.push({ url: candidate.href, status: response?.status || "fetch failed", outcome: observation?.end || "request unsuccessful" });
+    if (observation?.end === "response" && response?.status === 200 && response.body) {
+      const report = interpretSecurityTxt(response.body.toString("utf8"), response.headers.get("content-type"), response.url);
+      found = { url: response.url, bytes: response.body.length, report };
       break;
     }
   }
-
-  const directives = ["Contact", "Expires", "Encryption", "Policy", "Hiring", "Preferred-Languages", "Canonical"];
-  const parsed = directives
-    .map((name) => ({ field: name, value: foundText.match(new RegExp(`^${name}:\\s*(.+)$`, "im"))?.[1]?.slice(0, 180) || "Missing" }))
-    .filter((item) => item.value !== "Missing");
+  const warnings = found?.report.warnings ?? [];
+  const legacy = found?.url.pathname === "/security.txt";
+  if (legacy) warnings.push("Publish the file at the well-known path for standard clients.");
+  if (found && found.url.origin !== base.origin) warnings.push("The file came from a different origin. Confirm that the destination belongs to your organization.");
 
   return result({
     tool,
     title,
-    target: foundUrl || candidates[0].href,
-    status: foundText ? "ok" : "warning",
-    summary: foundText ? `${host} publishes security.txt metadata.` : `${host} does not publish security.txt at the standard paths checked.`,
+    target: found?.url.href ?? candidates[0].href,
+    status: found && !warnings.length ? "ok" : "warning",
+    summary: !found ? "A security.txt document was not confirmed at the paths checked."
+      : warnings.length ? "The retrieved security.txt needs review." : "The retrieved security.txt met these metadata checks.",
     details: [
       { label: "Checked paths", value: attempts },
-      { label: "Security.txt fields", value: parsed.length ? parsed : "No fields found" },
-      { label: "File size bytes", value: foundText.length },
-      { label: "Recommendation", value: foundText ? "Confirm contact, expiry, policy, and encryption values are current." : "Publish /.well-known/security.txt for responsible disclosure routing." }
+      { label: "Security.txt fields", value: found?.report.fields.length ? found.report.fields : "No fields found" },
+      { label: "File size bytes", value: found?.bytes ?? 0 },
+      { label: "Findings", value: warnings.length ? warnings : "None in these metadata checks" },
+      { label: "Scope", value: "File contents only. Contact reachability, PGP signatures, and linked resources are not verified." }
     ]
   });
 }
 
 async function runSslCertificate(tool: string, title: string, input: string): Promise<ToolResult> {
-  const host = normalizeHostname(input, { allowUrl: true });
-  await assertPublicResolvedHost(host);
+  const host = normalizeHostname(socketToolHostInput(input, true));
+  const pinned = pinDiagnosticAddress(await resolvePublicAddress(host));
 
-  const certificate = await new Promise<tls.PeerCertificate & { protocol?: string; cipher?: string }>((resolve, reject) => {
+  const certificate = await new Promise<tls.PeerCertificate & { protocol: string; cipher: string; authorized: boolean; authorizationError: string }>((resolve, reject) => {
     const socket = tls.connect({
       host,
       port: 443,
-      servername: host,
+      servername: net.isIP(host) ? undefined : host,
+      ...pinned,
       rejectUnauthorized: false,
       timeout: 8000
     });
@@ -1014,7 +1062,13 @@ async function runSslCertificate(tool: string, title: string, input: string): Pr
     socket.once("secureConnect", () => {
       const cert = socket.getPeerCertificate();
       const cipher = socket.getCipher();
-      resolve({ ...cert, protocol: socket.getProtocol() || "", cipher: cipher?.name || "" });
+      resolve({
+        ...cert,
+        protocol: socket.getProtocol() || "",
+        cipher: cipher?.name || "",
+        authorized: socket.authorized,
+        authorizationError: String(socket.authorizationError ?? "")
+      });
       socket.end();
     });
     socket.once("timeout", () => {
@@ -1025,8 +1079,9 @@ async function runSslCertificate(tool: string, title: string, input: string): Pr
   });
 
   if (!certificate.valid_to) throw new Error("No peer certificate was returned.");
-  const expiresAt = new Date(certificate.valid_to);
-  const daysRemaining = Math.ceil((expiresAt.getTime() - Date.now()) / 86_400_000);
+  const { state, daysRemaining } = assessCertificateDates(certificate.valid_from, certificate.valid_to);
+  const hostnameError = tls.checkServerIdentity(host, certificate);
+  const currentAndTrusted = state === "current" && certificate.authorized && !hostnameError;
   const altNames =
     certificate.subjectaltname
       ?.split(",")
@@ -1037,30 +1092,33 @@ async function runSslCertificate(tool: string, title: string, input: string): Pr
     tool,
     title,
     target: host,
-    status: daysRemaining > 30 ? "ok" : daysRemaining > 0 ? "warning" : "error",
-    summary:
-      daysRemaining > 0
-        ? `${host} certificate expires in ${daysRemaining} day(s).`
-        : `${host} certificate appears to be expired.`,
+    status: !currentAndTrusted ? "error" : daysRemaining !== null && daysRemaining > 30 ? "ok" : "warning",
+    summary: !currentAndTrusted ? "The observed certificate did not pass the date, name, or trust checks."
+      : `The observed certificate passed these checks and expires in ${daysRemaining} day(s).`,
     details: [
       { label: "Subject", value: certificate.subject?.CN || host },
       { label: "Issuer", value: certificate.issuer?.CN || "Unknown issuer" },
       { label: "Valid from", value: certificate.valid_from || "Unknown" },
       { label: "Valid to", value: certificate.valid_to || "Unknown" },
-      { label: "Days remaining", value: daysRemaining },
+      { label: "Validity window", value: state },
+      { label: "Days remaining", value: daysRemaining ?? "Unknown" },
+      { label: "Hostname verification", value: hostnameError ? "Name mismatch" : "Name matched" },
+      { label: "TLS peer authorization", value: certificate.authorized ? "Accepted by the diagnostic runtime" : certificate.authorizationError || "Not accepted by the diagnostic runtime" },
       { label: "TLS protocol", value: certificate.protocol || "Unknown" },
       { label: "Cipher", value: certificate.cipher || "Unknown" },
-      { label: "Subject alternative names", value: altNames.length ? altNames : "Not available" }
+      { label: "Subject alternative names", value: altNames.length ? altNames : "Not available" },
+      { label: "Scope", value: "Certificate trust is evaluated from this diagnostic runtime. Browser trust, revocation, and transparency policies may differ." }
     ]
   });
 }
 
-async function testTlsVersion(host: string, version: tls.SecureVersion) {
+async function testTlsVersion(host: string, version: tls.SecureVersion, pinned: ReturnType<typeof pinDiagnosticAddress>) {
   return new Promise<Record<string, string | number | boolean>>((resolve) => {
     const socket = tls.connect({
       host,
       port: 443,
-      servername: host,
+      servername: net.isIP(host) ? undefined : host,
+      ...pinned,
       minVersion: version,
       maxVersion: version,
       ALPNProtocols: ["h2", "http/1.1"],
@@ -1090,9 +1148,9 @@ async function testTlsVersion(host: string, version: tls.SecureVersion) {
 }
 
 async function runTlsVersionCheck(tool: string, title: string, input: string): Promise<ToolResult> {
-  const host = normalizeHostname(input, { allowUrl: true });
-  await assertPublicResolvedHost(host);
-  const checks = await Promise.all([testTlsVersion(host, "TLSv1.3"), testTlsVersion(host, "TLSv1.2")]);
+  const host = normalizeHostname(socketToolHostInput(input, true));
+  const pinned = pinDiagnosticAddress(await resolvePublicAddress(host));
+  const checks = await Promise.all([testTlsVersion(host, "TLSv1.3", pinned), testTlsVersion(host, "TLSv1.2", pinned)]);
   const supports13 = checks.some((check) => check.version === "TLSv1.3" && check.supported);
   const supports12 = checks.some((check) => check.version === "TLSv1.2" && check.supported);
 
@@ -1101,20 +1159,21 @@ async function runTlsVersionCheck(tool: string, title: string, input: string): P
     title,
     target: `${host}:443`,
     status: supports13 ? "ok" : supports12 ? "warning" : "error",
-    summary: supports13 ? `${host} supports TLS 1.3.` : supports12 ? `${host} supports TLS 1.2 but TLS 1.3 was not confirmed.` : `${host} did not negotiate TLS 1.2 or TLS 1.3.`,
+    summary: supports13 ? `This edge negotiated TLS 1.3 with ${host}.` : supports12 ? "TLS 1.2 negotiated. TLS 1.3 was not confirmed."
+      : "TLS 1.2 or TLS 1.3 could not be confirmed from this edge.",
     details: [
       { label: "TLS checks", value: checks },
+      { label: "Scope", value: "A failed attempt is inconclusive about server support. This check does not verify certificate trust or inventory older protocols." },
       { label: "Recommendation", value: supports13 ? "Modern TLS support is present. Review certificate, ciphers, and headers for the full exposure picture." : "Review TLS configuration and platform support for modern protocol readiness." }
     ]
   });
 }
 
 async function runPortCheck(tool: string, title: string, input: string, port?: number): Promise<ToolResult> {
-  const host = normalizeHostname(input);
+  const host = normalizeHostname(socketToolHostInput(input));
   const checkedPort = port || 443;
-  await assertPublicResolvedHost(host);
-
-  const open = await checkTcpPort(host, checkedPort);
+  const pinned = pinDiagnosticAddress(await resolvePublicAddress(host));
+  const open = await checkTcpPort(host, checkedPort, 5000, pinned);
 
   return result({
     tool,
@@ -1126,14 +1185,14 @@ async function runPortCheck(tool: string, title: string, input: string, port?: n
       { label: "Host", value: host },
       { label: "Port", value: checkedPort },
       { label: "Reachable from QCS edge", value: open },
-      { label: "Note", value: "This checks one public TCP port only; it is not a vulnerability scan." }
+      { label: "Scope", value: "A socket result from this location cannot identify the application, authentication, or the cause of a failed connection." }
     ]
   });
 }
 
 async function runCommonPortExposure(tool: string, title: string, input: string): Promise<ToolResult> {
-  const host = normalizeHostname(input);
-  await assertPublicResolvedHost(host);
+  const host = normalizeHostname(socketToolHostInput(input));
+  const pinned = pinDiagnosticAddress(await resolvePublicAddress(host));
   const ports = [
     { port: 21, service: "FTP" },
     { port: 22, service: "SSH" },
@@ -1151,112 +1210,130 @@ async function runCommonPortExposure(tool: string, title: string, input: string)
   const rows = await Promise.all(
     ports.map(async (item) => ({
       ...item,
-      reachable: await checkTcpPort(host, item.port, 1800)
+      reachable: await checkTcpPort(host, item.port, 1800, pinned)
     }))
   );
   const openRows = rows.filter((item) => item.reachable);
-  const highRiskOpen = rows.filter((item) => item.reachable && [21, 22, 23, 25, 445, 3389].includes(item.port));
+  const highRiskOpen = rows.filter((item) => item.reachable && [21, 22, 25, 445, 3389].includes(item.port));
 
   return result({
     tool,
     title,
     target: host,
-    status: highRiskOpen.length ? "warning" : "ok",
+    status: highRiskOpen.length || !openRows.length ? "warning" : "ok",
     summary: openRows.length ? `${host} has ${openRows.length} common TCP port(s) reachable from QCS edge.` : `${host} did not respond on the common TCP ports checked.`,
     details: [
       { label: "Port checks", value: rows },
-      { label: "High-review ports open", value: highRiskOpen.length ? highRiskOpen.map((item) => `${item.port}/${item.service}`) : "None observed" },
-      { label: "Note", value: "This is a limited reachability check, not a vulnerability scan." }
+      { label: "Reachable ports to review", value: highRiskOpen.length ? highRiskOpen.map((item) => `${item.port}/${item.service}`) : "None observed" },
+      { label: "Scope", value: "Service labels indicate customary assignments. The tool does not identify the listening application or establish that an endpoint with no response is protected." }
     ]
   });
 }
 
 async function runWildcardCalculator(tool: string, title: string, input: string): Promise<ToolResult> {
-  const [ipRaw, prefixRaw] = input.trim().split("/");
-  const parts = ipv4Parts(ipRaw || "");
-  const prefix = Number(prefixRaw);
-  if (!parts || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    throw new Error("Enter IPv4 CIDR notation such as 192.168.10.0/24.");
-  }
-
-  const ip = ipv4ToInt(parts);
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  const wildcard = (~mask) >>> 0;
-  const network = (ip & mask) >>> 0;
-  const broadcast = (network | wildcard) >>> 0;
-  const firstHost = prefix >= 31 ? network : network + 1;
-  const lastHost = prefix >= 31 ? broadcast : broadcast - 1;
+  const range = parseIpv4Cidr(input);
+  const { prefix } = range;
+  const firstHost = prefix >= 31 ? range.start : range.start + 1;
+  const lastHost = prefix >= 31 ? range.end : range.end - 1;
 
   return result({
     tool,
     title,
-    target: `${intToIpv4(network)}/${prefix}`,
+    target: range.canonical,
     status: "ok",
-    summary: `${intToIpv4(network)}/${prefix} uses wildcard mask ${intToIpv4(wildcard)}.`,
+    summary: `${range.canonical} uses wildcard mask ${range.wildcard}.`,
     details: [
-      { label: "Network address", value: intToIpv4(network) },
-      { label: "Subnet mask", value: intToIpv4(mask) },
-      { label: "Wildcard mask", value: intToIpv4(wildcard) },
+      { label: "Network address", value: range.network },
+      { label: "Subnet mask", value: range.mask },
+      { label: "Wildcard mask", value: range.wildcard },
       { label: "Usable host range", value: `${intToIpv4(firstHost)} - ${intToIpv4(lastHost)}` },
-      { label: "Cisco ACL example", value: `permit ip ${intToIpv4(network)} ${intToIpv4(wildcard)} any` },
-      { label: "Broadcast address", value: intToIpv4(broadcast) }
+      { label: "Cisco ACL address match", value: `${range.network} ${range.wildcard}` },
+      { label: "Broadcast address", value: prefix >= 31 ? "No dedicated subnet broadcast address" : range.broadcast }
     ]
   });
 }
 
 async function runRpkiValidator(tool: string, title: string, params: Record<string, string | number | boolean>): Promise<ToolResult> {
-  const prefix = parseIpv4Cidr(textParam(params, "prefix")).input;
+  const prefix = parseIpv4Cidr(textParam(params, "prefix")).canonical;
   const asn = normalizeAsn(textParam(params, "asn"));
   const url = `https://stat.ripe.net/data/rpki-validation/data.json?resource=${encodeURIComponent(asn)}&prefix=${encodeURIComponent(prefix)}`;
   const payload = (await fetchJson(url).catch((error) => ({ error: errorMessage(error) }))) as { data?: Record<string, unknown>; error?: string };
-  const data = payload.data || {};
-  const status = String(data.status || data.validation_status || (payload.error ? "remote check unavailable" : "unknown"));
+  const data = payload?.data || {};
+  const rawStatus = data.status ?? data.validation_status;
+  const status = typeof rawStatus === "string" ? rawStatus.toLowerCase() : "";
+  const valid = status === "valid";
+  const invalid = status === "invalid" || status === "invalid_asn" || status === "invalid_length";
+  const known = valid || invalid || status === "unknown";
   const rows = [
     {
       prefix,
       asn,
-      validation: status,
+      validation: known ? status : "unavailable",
       checkedBy: "RIPEstat RPKI validation API"
     }
   ];
-  const ok = /valid/i.test(status) && !/invalid/i.test(status);
-  const invalid = /invalid/i.test(status);
-
   return result({
     tool,
     title,
     target: `${prefix} ${asn}`,
-    status: invalid ? "error" : ok ? "ok" : "warning",
-    summary: invalid ? `${prefix} is RPKI invalid for ${asn}.` : ok ? `${prefix} appears RPKI valid for ${asn}.` : `RPKI status for ${prefix} and ${asn}: ${status}.`,
+    status: invalid ? "error" : valid ? "ok" : "warning",
+    summary: known ? `RIPEstat reports ${status} for ${prefix} and ${asn}.` : `RIPEstat did not return a recognized validation state for ${prefix} and ${asn}.`,
     details: [
       { label: "Route-origin validation", value: rows },
-      { label: "Remote source note", value: payload.error || "Validated through public routing intelligence." },
-      { label: "Next action", value: invalid ? "Treat this as urgent. Verify ROA, origin ASN, prefix length, and route announcements." : "Confirm ROA coverage, maxLength, and expected origin before route changes." }
+      { label: "Remote source note", value: payload?.error || (typeof data.description === "string" ? data.description : "RIPEstat reports route-origin authorization from its RPKI validator.") },
+      { label: "Next action", value: invalid ? "Verify the expected origin ASN and ROA maximum prefix length before changing a route." : status === "unknown" ? "No covering ROA was found. Review expected ROA coverage with the prefix owner." : "RPKI validates the origin and prefix length. Review route visibility and path evidence separately." }
     ]
   });
 }
 
 async function runAsnIntelligence(tool: string, title: string, input: string): Promise<ToolResult> {
-  const resource = /^as/i.test(input.trim()) || /^\d+$/.test(input.trim()) ? normalizeAsn(input) : normalizeHostname(input);
+  const isAsn = /^(?:AS)?\d+$/i.test(input.trim());
+  const resource = isAsn ? normalizeAsn(input) : input.trim();
+  if (!isAsn && (!net.isIP(resource) || resource.includes("%"))) throw new Error("Enter an ASN or an IPv4 or IPv6 address.");
   const encoded = encodeURIComponent(resource);
+  const endpoint = isAsn ? "as-overview" : "network-info";
   const [networkInfo, prefixes] = await Promise.all([
-    fetchJson(`https://stat.ripe.net/data/network-info/data.json?resource=${encoded}`).catch((error) => ({ error: errorMessage(error) })),
-    fetchJson(`https://stat.ripe.net/data/announced-prefixes/data.json?resource=${encoded}`).catch((error) => ({ error: errorMessage(error) }))
+    fetchJson(`https://stat.ripe.net/data/${endpoint}/data.json?resource=${encoded}`).catch((error) => ({ error: errorMessage(error) })),
+    isAsn ? fetchJson(`https://stat.ripe.net/data/announced-prefixes/data.json?resource=${encoded}`).catch((error) => ({ error: errorMessage(error) })) : null
   ]);
-  const infoData = ((networkInfo as { data?: Record<string, unknown> }).data || {}) as Record<string, unknown>;
-  const prefixData = ((prefixes as { data?: { prefixes?: unknown[] } }).data?.prefixes || []) as unknown[];
-  const rows = toDetailRows(prefixData.slice(0, 12));
+  const infoData = (networkInfo as { data?: Record<string, unknown> } | null)?.data ?? {};
+  const prefixResponse = (prefixes as { data?: Record<string, unknown> } | null)?.data;
+  const readable = z.string().trim().min(1);
+  const providerAsn = z.union([z.number().int().min(1).max(4_294_967_295), z.string().regex(/^(?:AS)?[1-9]\d{0,9}$/i)]);
+  const prefixRecord = z.object({ prefix: readable, timelines: z.array(z.object({ starttime: readable, endtime: readable })).catch([]) });
+  const prefixData = (Array.isArray(prefixResponse?.prefixes) ? prefixResponse.prefixes : []).flatMap((entry) => {
+    const parsed = prefixRecord.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const rows = prefixData.slice(0, 12).map(({ prefix, timelines }) => ({
+    prefix,
+    reportingIntervals: timelines.length,
+    firstIntervalStart: timelines.map(({ starttime }) => starttime).sort()[0] ?? "Not returned",
+    lastIntervalEnd: timelines.map(({ endtime }) => endtime).sort().at(-1) ?? "Not returned"
+  }));
+  const holder = readable.safeParse(infoData.holder).data;
+  const announced = z.boolean().safeParse(infoData.announced).data;
+  const prefix = readable.safeParse(infoData.prefix).data;
+  const origins = z.array(providerAsn).safeParse(infoData.asns).data ?? [];
+  const observations: Record<string, string | boolean>[] = isAsn
+    ? [...(holder ? [{ holder }] : []), ...(announced !== undefined ? [{ announced }] : [])]
+    : [...(prefix ? [{ containingPrefix: prefix }] : []), ...(origins.length ? [{ originAsns: origins.join(", ") }] : [])];
+  const hasEvidence = observations.length > 0 || rows.length > 0;
 
   return result({
     tool,
     title,
     target: resource,
-    status: prefixData.length || Object.keys(infoData).length ? "ok" : "warning",
-    summary: prefixData.length ? `${resource} has ${prefixData.length} announced prefix signal(s) in RIPEstat.` : `Collected public ASN/routing context for ${resource}.`,
+    status: hasEvidence ? "ok" : "warning",
+    summary: prefixData.length ? `RIPEstat recorded ${prefixData.length} prefix announcement(s) for ${resource} in its default reporting window.` : hasEvidence ? `Collected RIPEstat routing context for ${resource}.` : `RIPEstat did not return routing evidence for ${resource}.`,
     details: [
-      { label: "Network context", value: toDetailRows([infoData]).length ? toDetailRows([infoData]) : "No network info returned" },
-      { label: "Announced prefixes sample", value: rows.length ? rows : "No announced prefix sample returned" },
-      { label: "Evidence links", value: [`https://stat.ripe.net/${resource}`, `https://bgp.he.net/${resource}`] }
+      { label: "Network context", value: observations.length ? observations : "No network context returned" },
+      { label: "Announced prefixes sample", value: isAsn ? rows.length ? rows : "No announced prefix sample returned" : "Look up an origin ASN separately to see its announced prefixes." },
+      ...(isAsn && (typeof prefixResponse?.query_starttime === "string" || typeof prefixResponse?.query_endtime === "string") ? [{
+        label: "Reported prefix window",
+        value: [{ from: typeof prefixResponse.query_starttime === "string" ? prefixResponse.query_starttime : "Not returned", to: typeof prefixResponse.query_endtime === "string" ? prefixResponse.query_endtime : "Not returned" }]
+      }] : []),
+      { label: "Evidence links", value: [`https://stat.ripe.net/${encoded}`, `https://bgp.he.net/${encoded}`] }
     ]
   });
 }
@@ -1264,19 +1341,50 @@ async function runAsnIntelligence(tool: string, title: string, input: string): P
 async function runBgpRouteAnomaly(tool: string, title: string, input: string): Promise<ToolResult> {
   const target = input.trim().toUpperCase();
   if (!target) throw new Error("Enter an ASN or prefix.");
-  const resource = target.includes("/") ? parseIpv4Cidr(target).input : normalizeAsn(target);
+  const resource = target.includes("/") ? parseIpv4Cidr(target).canonical : normalizeAsn(target);
   const encoded = encodeURIComponent(resource);
   const visibility = await fetchJson(`https://stat.ripe.net/data/routing-status/data.json?resource=${encoded}`).catch((error) => ({ error: errorMessage(error) }));
-  const data = ((visibility as { data?: Record<string, unknown> }).data || {}) as Record<string, unknown>;
+  const data = (visibility as { data?: Record<string, unknown> } | null)?.data ?? {};
+  const routeObservation = z.object({ origin: z.union([z.number(), z.string()]), prefix: z.string() });
+  const sighting = routeObservation.extend({ time: z.string() }).optional().catch(undefined);
+  const familyVisibility = z.object({ ris_peers_seeing: z.number(), total_ris_peers: z.number() }).optional().catch(undefined);
+  const evidence = z.object({
+    query_time: z.string().optional().catch(undefined),
+    first_seen: sighting,
+    last_seen: sighting,
+    visibility: z.object({ v4: familyVisibility, v6: familyVisibility }).optional().catch(undefined),
+    origins: z.array(z.object({ origin: z.union([z.number(), z.string()]), route_objects: z.array(z.string()).catch([]) })).catch([]),
+    less_specifics: z.array(routeObservation).catch([]),
+    more_specifics: z.array(routeObservation).catch([]),
+    observed_neighbours: z.number().optional().catch(undefined)
+  }).safeParse(data).data;
+  const peerCounts = Object.entries(evidence?.visibility ?? {}).flatMap(([family, counts]) => counts ? [{
+    family: family === "v4" ? "IPv4" : "IPv6",
+    visiblePeers: counts.ris_peers_seeing,
+    totalPeers: counts.total_ris_peers
+  }] : []);
+  const seen = [["First seen", evidence?.first_seen], ["Last seen", evidence?.last_seen]] as const;
+  const sightings = seen.flatMap(([scope, observation]) => observation ? [{ scope, ...observation }] : []);
+  const origins = evidence?.origins.map(({ origin, route_objects }) => ({ origin, registrySources: route_objects.join(", ") || "None returned" })) ?? [];
+  const lessSpecifics = evidence?.less_specifics ?? [];
+  const moreSpecifics = evidence?.more_specifics ?? [];
+  const hasEvidence = Boolean(peerCounts.length || sightings.length || origins.length || lessSpecifics.length || moreSpecifics.length || evidence?.observed_neighbours !== undefined);
 
   return result({
     tool,
     title,
     target: resource,
-    status: (visibility as { error?: string }).error ? "warning" : "ok",
-    summary: `Prepared BGP anomaly review for ${resource}.`,
+    status: hasEvidence ? "ok" : "warning",
+    summary: hasEvidence ? `Prepared a BGP evidence review for ${resource}.` : `RIPEstat did not return routing status for ${resource}.`,
     details: [
-      { label: "Routing status", value: Object.keys(data).length ? toDetailRows([data]) : "No live routing-status payload returned" },
+      { label: "Collector snapshot time", value: evidence?.query_time ?? "Not returned" },
+      { label: "Reported origin ASNs", value: origins.length ? origins : "No exact-prefix origins returned" },
+      { label: "RIS peer visibility", value: peerCounts.length ? peerCounts : "No peer counts returned" },
+      { label: "First and last sightings", value: sightings.length ? sightings : "No sightings returned" },
+      ...(lessSpecifics.length ? [{ label: "Less-specific announcements", value: lessSpecifics }] : []),
+      ...(moreSpecifics.length ? [{ label: "More-specific announcements", value: moreSpecifics }] : []),
+      ...(evidence?.observed_neighbours !== undefined ? [{ label: "Observed ASN neighbors", value: evidence.observed_neighbours }] : []),
+      { label: "Scope", value: "Routing status is a collector view. Compare it with the expected origin and historical observations before classifying a route leak or hijack." },
       {
         label: "Review checklist",
         value: [
@@ -1312,6 +1420,7 @@ async function runGlobalTraceroutePlanner(tool: string, title: string, input: st
       { label: "Regional probes", value: probes },
       { label: "Linux/macOS command", value: [`traceroute ${host}`, `mtr -rwzc 100 ${host}`] },
       { label: "Windows command", value: [`tracert ${host}`, `pathping ${host}`] },
+      { label: "Scope", value: "This is a measurement plan. QCS has not run regional traces. Compare loss at the destination before interpreting slow or silent intermediate hops." },
       { label: "Evidence to capture", value: ["source region", "source ISP/cloud", "timestamp with timezone", "packet loss per hop", "last responding hop", "application symptom"] }
     ]
   });
@@ -1321,7 +1430,7 @@ async function runGlobalLatencyPlanner(tool: string, title: string, input: strin
   const host = normalizeHostname(input);
   await assertPublicResolvedHost(host);
   const regions = [
-    { region: "India", target: host, threshold: "Business apps: <120 ms, voice: <80 ms preferred" },
+    { region: "India", target: host, threshold: "Use the application owner's delay and loss targets" },
     { region: "Singapore", target: host, threshold: "APAC SaaS and cloud benchmark" },
     { region: "Europe", target: host, threshold: "EU user and CDN path benchmark" },
     { region: "US East", target: host, threshold: "US SaaS/cloud benchmark" },
@@ -1337,116 +1446,191 @@ async function runGlobalLatencyPlanner(tool: string, title: string, input: strin
     details: [
       { label: "Regional latency plan", value: regions },
       { label: "Commands", value: [`ping -c 20 ${host}`, `mtr -rwzc 100 ${host}`, `curl -w '%{time_connect} %{time_starttransfer} %{time_total}\\n' -o /dev/null -s https://${host}`] },
+      { label: "Scope", value: "No regional measurements were run. Record which region, source network, protocol, and time window produced each sample." },
       { label: "Interpretation", value: ["Track latency, jitter, loss, DNS time, TCP connect, TLS handshake, and first byte separately.", "Compare user regions against cloud/SASE/VPN egress location."] }
     ]
   });
 }
 
+async function readDnsJson(endpoint: string, hostname: string, type: number) {
+  const url = new URL(endpoint);
+  url.search = new URLSearchParams({ name: hostname, type: String(type) }).toString();
+  try {
+    const response = await fetchWithTimeout(url, { redirect: "error", headers: { accept: "application/dns-json" } });
+    return response.ok ? parseDnsJson(await response.json(), type) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function runDnsPropagation(tool: string, title: string, params: Record<string, string | number | boolean>): Promise<ToolResult> {
   const domain = normalizeHostname(textParam(params, "domain"));
-  const recordType = textParam(params, "recordType", "A").toUpperCase();
+  const requestedType = textParam(params, "recordType", "A").toUpperCase();
+  if (!Object.hasOwn(propagationRecordTypes, requestedType)) throw new Error("Choose A, AAAA, CNAME, MX, NS, or TXT.");
+  const recordType = requestedType as keyof typeof propagationRecordTypes;
   const resolvers = [
-    { name: "Google DNS", url: `https://dns.google/resolve?name=${domain}&type=${recordType}` },
-    { name: "Cloudflare DNS", url: `https://cloudflare-dns.com/dns-query?name=${domain}&type=${recordType}` },
-    { name: "Quad9 DNS", url: `https://dns.quad9.net:5053/dns-query?name=${domain}&type=${recordType}` }
+    { name: "Google Public DNS", endpoint: "https://dns.google/resolve" },
+    { name: "Cloudflare DNS", endpoint: "https://cloudflare-dns.com/dns-query" },
   ];
-  const rows = await Promise.all(
-    resolvers.map(async (resolver) => {
-      const response = await fetchWithTimeout(new URL(resolver.url), { headers: { accept: "application/dns-json" } }).catch(() => null);
-      const data = response?.ok ? ((await response.json().catch(() => ({}))) as { Status?: number; Answer?: { data?: string; TTL?: number }[] }) : {};
-      return {
-        resolver: resolver.name,
-        status: data.Status ?? "failed",
-        answers: data.Answer?.map((answer) => answer.data).join(", ") || "No answer",
-        lowestTtl: data.Answer?.reduce((min, answer) => Math.min(min, answer.TTL || min), Number.POSITIVE_INFINITY) || 0
-      };
-    })
-  );
-  const uniqueAnswers = new Set(rows.map((row) => row.answers));
+  const replies = await Promise.all(resolvers.map(async ({ name, endpoint }) => ({
+    resolver: name,
+    reply: await readDnsJson(endpoint, domain, propagationRecordTypes[recordType]),
+  })));
+  const { status, finding, rows } = compareDnsReplies(recordType, replies);
 
   return result({
     tool,
     title,
     target: `${domain} ${recordType}`,
-    status: uniqueAnswers.size <= 1 ? "ok" : "warning",
-    summary: uniqueAnswers.size <= 1 ? `${domain} ${recordType} answers are consistent across checked resolvers.` : `${domain} ${recordType} answers differ across public resolvers.`,
+    status,
+    summary: finding,
     details: [
       { label: "Resolver comparison", value: rows },
-      { label: "Propagation signal", value: uniqueAnswers.size <= 1 ? "Consistent among checked resolvers." : "Resolver drift observed. Confirm TTL, recent changes, and authoritative records." }
+      { label: "Verification scope", value: "This compares the two public resolver views. Check authoritative answers, TTLs, and traffic steering before attributing differences to a change." },
     ]
   });
 }
 
 async function runStartTlsMail(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
-  const mxRecords = await dns.resolveMx(host).then((items) => items.sort((left, right) => left.priority - right.priority)).catch(() => []);
-  const checks = await Promise.all(
-    mxRecords.slice(0, 3).map(async (mx) => ({
-      mx: mx.exchange,
-      priority: mx.priority,
-      port25Reachable: await checkTcpPort(mx.exchange, 25, 4000)
-    }))
+  const { records, outcome } = await dns.resolveMx(host)
+    .then(records => ({ records: records.sort((left, right) => left.priority - right.priority), outcome: records.length ? "NOERROR" : "NODATA" }))
+    .catch((error: unknown) => ({ records: [], outcome: dnsLookupFailure(dnsErrorCode(error)) }));
+  const hasRootExchange = records.some(record => isNullMailExchange(record.exchange));
+  const nullMx = records.length === 1 && hasRootExchange && records[0].priority === 0;
+  const checks = hasRootExchange ? [] : await Promise.all(
+    records.slice(0, 3).map(async ({ exchange, priority }) => {
+      const skipped = { mx: exchange, priority, port25Reachable: "Not checked" };
+      try {
+        const hostname = normalizeHostname(exchange);
+        if (net.isIP(hostname) || hostname !== exchange.toLowerCase().replace(/\.$/, "")) {
+          return { ...skipped, observation: "The MX target was not a valid hostname." };
+        }
+        const addresses = await dns.lookup(hostname, { all: true, order: "ipv4first" });
+        const candidates = addresses.map(({ address }) => normalizePublicUnicast(address));
+        const checkedAddress = candidates[0];
+        if (!checkedAddress || candidates.some(address => !address)) {
+          return { ...skipped, observation: "The MX target did not resolve exclusively to public addresses." };
+        }
+        // The checked address is already validated. Use it on the socket so it cannot be resolved again.
+        const port25Reachable = await checkTcpPort(checkedAddress, 25, 4000);
+        return { mx: exchange, priority, port25Reachable, observation: `Checked address ${checkedAddress}` };
+      } catch {
+        return { ...skipped, observation: "The MX target could not be checked." };
+      }
+    })
   );
+  const attempted = checks.filter(check => typeof check.port25Reachable === "boolean").length;
+  const reachable = checks.filter(check => check.port25Reachable === true).length;
+  const observation = nullMx
+    ? "The domain publishes a null MX and declares that it accepts no email."
+    : hasRootExchange ? "The domain publishes an invalid null MX configuration."
+      : attempted ? `TCP port 25 was reachable on ${reachable} of ${attempted} checked mail exchangers.`
+        : checks.length ? "No mail exchanger could be checked. Review the skipped target observations."
+        : `The MX lookup returned ${outcome}. No mail exchangers were checked.`;
 
   return result({
     tool,
     title,
     target: host,
-    status: mxRecords.length && checks.some((check) => check.port25Reachable) ? "ok" : "warning",
-    summary: mxRecords.length ? `${host} has ${mxRecords.length} MX record(s); checked port 25 reachability for the first ${checks.length}.` : `${host} does not publish MX records.`,
+    status: !hasConclusiveDnsOutcome(outcome) ? "error" : attempted > 0 && reachable === checks.length ? "ok" : "warning",
+    summary: observation,
     details: [
-      { label: "MX STARTTLS pre-check", value: checks.length ? checks : "No MX records found" },
-      { label: "STARTTLS review steps", value: ["Confirm EHLO advertises STARTTLS.", "Validate TLS certificate name and expiry.", "Check MTA-STS, TLS-RPT, and DANE where required.", "Capture SMTP transcript during an approved troubleshooting window."] }
+      { label: "MX resolver outcome", value: outcome },
+      { label: "TCP port 25 reachability", value: checks.length ? checks : "No TCP checks performed" },
+      { label: "Verification scope", value: "This is a TCP reachability pre-check. It does not send an SMTP greeting or verify STARTTLS, certificates, or delivery." },
+      { label: "Next step", value: "Use approved mail-server diagnostics to confirm STARTTLS and certificate behavior." },
     ]
   });
 }
 
 async function runDaneTlsa(tool: string, title: string, params: Record<string, string | number | boolean>): Promise<ToolResult> {
   const host = normalizeHostname(textParam(params, "hostname"));
-  const port = Number(textParam(params, "port", "25"));
-  const protocol = textParam(params, "protocol", "_tcp") === "_udp" ? "_udp" : "_tcp";
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Enter a valid TLS port.");
+  const portText = textParam(params, "port", "25");
+  const port = Number(portText);
+  const protocol = textParam(params, "protocol", "_tcp");
+  if (!/^\d+$/.test(portText) || port < 1 || port > 65535) throw new Error("Enter a TLS port from 1 to 65535.");
+  if (protocol !== "_tcp" && protocol !== "_udp") throw new Error("Choose TCP or UDP for the TLSA protocol.");
   const lookupName = `_${port}.${protocol}.${host}`;
-  const records = (await dns.resolveTlsa(lookupName).catch(() => [])) as unknown[];
-  const rows = toDetailRows(records);
+  if (net.isIP(host) || lookupName.length > 253) throw new Error("Enter a hostname that forms a valid TLSA owner name.");
+  const { records, outcome } = await readDnsRecords(dns.resolveTlsa(lookupName));
+  const rows = records.map(({ certUsage, selector, match, data }) => {
+    const associationHex = (ArrayBuffer.isView(data)
+      ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+      : Buffer.from(data)).toString("hex");
+    return { certUsage, selector, match, associationHex };
+  });
+  const requiresReview = rows.some(row => ![0, 1, 2, 3].includes(row.certUsage) || ![0, 1].includes(row.selector) ||
+    (row.match === 0 ? !row.associationHex.length : row.match === 1 ? row.associationHex.length !== 64 :
+      row.match === 2 ? row.associationHex.length !== 128 : true));
 
   return result({
     tool,
     title,
     target: lookupName,
-    status: rows.length ? "ok" : "warning",
-    summary: rows.length ? `${lookupName} publishes ${rows.length} TLSA record(s).` : `${lookupName} does not publish TLSA records.`,
+    status: !hasConclusiveDnsOutcome(outcome) ? "error" : rows.length && !requiresReview ? "ok" : "warning",
+    summary: rows.length
+      ? `The resolver returned ${rows.length} TLSA record(s) for ${lookupName}.`
+      : `The TLSA lookup for ${lookupName} returned ${outcome}.`,
     details: [
-      { label: "TLSA records", value: rows.length ? rows : "No TLSA records found" },
-      { label: "Recommendation", value: rows.length ? "Confirm DNSSEC validation, certificate rollover process, and service binding." : "DANE requires DNSSEC-signed TLSA records and compatible client/server policy." }
+      { label: "TLSA records", value: rows.length ? rows : emptyDnsEvidence(outcome) },
+      { label: "Resolver outcome", value: outcome },
+      { label: "Association observation", value: !rows.length ? "No association data was returned."
+        : requiresReview ? "A returned association has an unexpected field or data length." : "The result shows published TLSA data in hexadecimal." },
+      { label: "Verification scope", value: "Published TLSA records do not establish DNSSEC validation or certificate matching." },
     ]
   });
 }
 
 async function runMtaStsTlsRpt(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
-  const [mtaTxt, tlsRptTxt] = await Promise.all([
-    dns.resolveTxt(`_mta-sts.${host}`).then(flattenTxt).catch(() => []),
-    dns.resolveTxt(`_smtp._tls.${host}`).then(flattenTxt).catch(() => [])
-  ]);
+  if (net.isIP(host)) throw new Error("Enter an email domain for the MTA-STS and TLS-RPT checks.");
   const policyUrl = new URL(`https://mta-sts.${host}/.well-known/mta-sts.txt`);
-  const policyResponse = await fetchWithTimeout(policyUrl, { method: "GET", redirect: "follow" }, 8000).catch(() => null);
-  const policyText = policyResponse?.ok ? await policyResponse.text() : "";
-  const mode = policyText.match(/^mode:\s*(.+)$/im)?.[1]?.trim() || "missing";
-  const mxRules = (policyText.match(/^mx:\s*(.+)$/gim) || []).map((line) => line.replace(/^mx:\s*/i, ""));
+  const [mtaTxt, tlsRptTxt, policy] = await Promise.all([
+    readDnsRecords(dns.resolveTxt(`_mta-sts.${host}`).then(flattenTxt)),
+    readDnsRecords(dns.resolveTxt(`_smtp._tls.${host}`).then(flattenTxt)),
+    readPublicWeb(policyUrl, { secureOnly: true, follow: false, readText: true, timeoutMs: 8000 })
+      .then(({ response }) => response, () => null),
+  ]);
+  const discovery = inspectMailTransportTxt(mtaTxt.records, "STSv1");
+  const reporting = inspectMailTransportTxt(tlsRptTxt.records, "TLSRPTv1");
+  const contentType = policy?.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const policyText = policy?.status === 200 && contentType === "text/plain" ? policy.body?.toString("utf8") : undefined;
+  const parsed = policyText === undefined ? null : inspectMtaStsPolicy(policyText);
+  const policyObservation = !policy
+    ? "The HTTPS policy could not be retrieved."
+    : policy.status >= 300 && policy.status < 400
+      ? `HTTP ${policy.status} redirect. The redirect was not followed.`
+      : policy.status !== 200
+        ? `The policy endpoint returned HTTP ${policy.status}. Expect HTTP 200.`
+        : contentType !== "text/plain"
+          ? "The policy response was not served as text/plain."
+          : parsed?.valid ? "The HTTPS policy passed the field checks." : "The HTTPS policy has missing or invalid fields.";
+  const discoveryVerdict = hasConclusiveDnsOutcome(mtaTxt.outcome) ? discovery.finding : emptyDnsEvidence(mtaTxt.outcome);
+  const reportingVerdict = hasConclusiveDnsOutcome(tlsRptTxt.outcome) ? reporting.finding : emptyDnsEvidence(tlsRptTxt.outcome);
+  const complete = discovery.valid && reporting.valid && parsed?.valid;
+  const mode = parsed?.valid ? parsed.mode : null;
+  const summary = mode ? `The HTTPS policy for ${host} declares ${mode} mode.` : `A usable HTTPS policy was not confirmed for ${host}.`;
 
   return result({
     tool,
     title,
     target: host,
-    status: mtaTxt.length && tlsRptTxt.length && policyText ? "ok" : "warning",
-    summary: `MTA-STS mode for ${host}: ${mode}. TLS-RPT record ${tlsRptTxt.length ? "found" : "missing"}.`,
+    status: complete && mode !== "none" ? "ok" : "warning",
+    summary,
     details: [
-      { label: "MTA-STS TXT", value: mtaTxt.length ? mtaTxt : "Missing" },
-      { label: "TLS-RPT TXT", value: tlsRptTxt.length ? tlsRptTxt : "Missing" },
-      { label: "Policy file", value: policyText ? policyText.slice(0, 1200) : "Missing or unreachable" },
-      { label: "MX policy rules", value: mxRules.length ? mxRules : "No mx rules found" },
-      { label: "Recommendation", value: mode === "enforce" ? "Policy is enforcing. Monitor TLS-RPT reports and certificate changes." : "Use testing mode before enforce and verify all MX hosts support valid TLS." }
+      { label: "MTA-STS TXT", value: mtaTxt.records.length ? mtaTxt.records : emptyDnsEvidence(mtaTxt.outcome) },
+      { label: "MTA-STS discovery", value: discoveryVerdict },
+      { label: "TLS-RPT TXT", value: tlsRptTxt.records.length ? tlsRptTxt.records : emptyDnsEvidence(tlsRptTxt.outcome) },
+      { label: "TLS-RPT discovery", value: reportingVerdict },
+      { label: "TLS-RPT destinations", value: reporting.destinations.length ? reporting.destinations : "No usable reporting destinations returned" },
+      { label: "Policy URL", value: policyUrl.href },
+      { label: "HTTPS policy response", value: policyObservation },
+      { label: "Policy file", value: policyText?.slice(0, 1200) || "No policy content displayed" },
+      { label: "Policy fields", value: parsed?.valid ? [{ version: parsed.version ?? "Unknown", mode: parsed.mode ?? "Unknown", maxAgeSeconds: parsed.maxAgeSeconds ?? "Unknown" }]
+        : parsed?.findings ?? "No policy fields parsed" },
+      { label: "MX policy rules", value: parsed?.mxPatterns.length ? parsed.mxPatterns : "No MX patterns returned" },
+      { label: "Verification scope", value: "These checks inspect TXT and the published HTTPS policy. They do not verify MX coverage, SMTP TLS, report delivery, or sender enforcement." },
     ]
   });
 }
@@ -1454,66 +1638,93 @@ async function runMtaStsTlsRpt(tool: string, title: string, input: string): Prom
 async function runDeepMxHealth(tool: string, title: string, input: string): Promise<ToolResult> {
   const host = normalizeHostname(input);
   const [mx, txt, dmarcTxt, mtaTxt, tlsRptTxt] = await Promise.all([
-    dns.resolveMx(host).then((items) => items.sort((left, right) => left.priority - right.priority)).catch(() => []),
-    dns.resolveTxt(host).then(flattenTxt).catch(() => []),
-    dns.resolveTxt(`_dmarc.${host}`).then(flattenTxt).catch(() => []),
-    dns.resolveTxt(`_mta-sts.${host}`).then(flattenTxt).catch(() => []),
-    dns.resolveTxt(`_smtp._tls.${host}`).then(flattenTxt).catch(() => [])
+    readDnsRecords(dns.resolveMx(host)),
+    readDnsRecords(dns.resolveTxt(host).then(flattenTxt)),
+    readDnsRecords(dns.resolveTxt(`_dmarc.${host}`).then(flattenTxt)),
+    readDnsRecords(dns.resolveTxt(`_mta-sts.${host}`).then(flattenTxt)),
+    readDnsRecords(dns.resolveTxt(`_smtp._tls.${host}`).then(flattenTxt)),
   ]);
-  const spf = txt.find((record) => record.toLowerCase().startsWith("v=spf1"));
-  const dmarc = dmarcTxt.find((record) => record.toLowerCase().startsWith("v=dmarc1"));
-  const mxRows = await Promise.all(
-    mx.slice(0, 5).map(async (record) => {
+  const mailExchanges = mx.records.filter(record => !isNullMailExchange(record.exchange)).sort((left, right) => left.priority - right.priority);
+  const hasRootExchange = mailExchanges.length !== mx.records.length;
+  const nullMx = mx.records.length === 1 && hasRootExchange && mx.records[0].priority === 0;
+  const spf = txt.records.filter(record => /^v=spf1(?:\s|$)/i.test(record));
+  const dmarc = inspectDmarcRecords(dmarcTxt.records);
+  const mtaSts = mtaTxt.records.filter(record => /^v=STSv1\s*(?:;|$)/.test(record));
+  const tlsRpt = tlsRptTxt.records.filter(record => /^v=TLSRPTv1\s*(?:;|$)/.test(record));
+  const mxRows = hasRootExchange ? [] : await Promise.all(
+    mailExchanges.slice(0, 5).map(async (record) => {
       const addresses = await dns.lookup(record.exchange, { all: true }).catch(() => []);
       const ptr = addresses[0]?.address ? await dns.reverse(addresses[0].address).catch(() => []) : [];
       return { priority: record.priority, exchange: record.exchange, address: addresses[0]?.address || "unresolved", ptr: ptr[0] || "missing" };
     })
   );
-  const score = [mx.length > 0, Boolean(spf), Boolean(dmarc), mtaTxt.length > 0, tlsRptTxt.length > 0].filter(Boolean).length;
+  const published = [mailExchanges.length > 0 && !hasRootExchange, spf.length === 1, dmarc.valid, mtaSts.length === 1, tlsRpt.length === 1]
+    .filter(Boolean).length;
+  const outcomes = [
+    { signal: "MX", outcome: mx.outcome },
+    { signal: "SPF TXT", outcome: txt.outcome },
+    { signal: "DMARC TXT", outcome: dmarcTxt.outcome },
+    { signal: "MTA-STS TXT", outcome: mtaTxt.outcome },
+    { signal: "TLS-RPT TXT", outcome: tlsRptTxt.outcome },
+  ];
+  const unavailable = outcomes.filter(({ outcome }) => !hasConclusiveDnsOutcome(outcome)).length;
+  const mxNote = nullMx ? "Null MX published. The domain declares that it accepts no email."
+    : hasRootExchange ? "An invalid null MX configuration was returned."
+      : mailExchanges.length ? "Ordinary MX records were returned." : emptyDnsEvidence(mx.outcome);
 
   return result({
     tool,
     title,
     target: host,
-    status: score >= 4 ? "ok" : score >= 2 ? "warning" : "error",
-    summary: `${host} mail health score: ${score}/5 core signals present.`,
+    status: unavailable === outcomes.length ? "error" : published === 5 ? "ok" : "warning",
+    summary: `${host} returned ${published} of 5 mail DNS publication signals.` +
+      (unavailable ? ` ${unavailable} DNS source(s) were unavailable.` : ""),
     details: [
-      { label: "MX hosts", value: mxRows.length ? mxRows : "No MX records found" },
-      { label: "SPF", value: spf || "Missing" },
-      { label: "DMARC", value: dmarc || "Missing" },
-      { label: "MTA-STS", value: mtaTxt.length ? mtaTxt : "Missing" },
-      { label: "TLS-RPT", value: tlsRptTxt.length ? tlsRptTxt : "Missing" },
-      { label: "Priority fixes", value: ["MX reachability", "SPF correctness", "DMARC reporting/enforcement", "MTA-STS policy", "TLS-RPT visibility", "PTR alignment for sending IPs"] }
+      { label: "MX observation", value: mxNote },
+      { label: "MX hosts and sample PTR", value: mxRows.length ? mxRows : "No ordinary MX hosts to inspect" },
+      { label: "SPF candidate records", value: spf.length ? spf : "None returned" },
+      { label: "DMARC candidate records", value: dmarc.candidates.length ? dmarc.candidates : "None returned at the queried owner" },
+      { label: "MTA-STS discovery records", value: mtaSts.length ? mtaSts : "None returned with the expected version" },
+      { label: "TLS-RPT discovery records", value: tlsRpt.length ? tlsRpt : "None returned with the expected version" },
+      { label: "Resolver outcomes", value: outcomes },
+      { label: "Verification scope", value: "These are DNS publication observations. SMTP reachability, mail delivery, and policy enforcement are not tested." },
     ]
   });
 }
 
 async function runIpReputation(tool: string, title: string, input: string): Promise<ToolResult> {
+  if (net.isIP(input.trim()) !== 4) throw new Error("Enter one public IPv4 address. This tool checks the supported IPv4 blocklists.");
   const ip = normalizeHostname(input);
-  if (!net.isIP(ip)) throw new Error("Enter one public IP address.");
   const reversed = ip.split(".").reverse().join(".");
   const lists = [
     { name: "Spamhaus ZEN", query: `${reversed}.zen.spamhaus.org` },
     { name: "Spamcop", query: `${reversed}.bl.spamcop.net` }
-  ];
+  ] as const;
   const rows = await Promise.all(
-    lists.map(async (list) => ({
-      list: list.name,
-      listed: Boolean((await dns.resolve4(list.query).catch(() => [])).length)
-    }))
+    lists.map(async (list) => {
+      try {
+        const answers = await dns.resolve4(list.query);
+        return { list: list.name, observation: classifyDnsbl(list.name, answers) };
+      } catch (error) {
+        return { list: list.name, observation: classifyDnsbl(list.name, [], (error as NodeJS.ErrnoException).code) };
+      }
+    })
   );
-  const listed = rows.filter((row) => row.listed);
+  const listed = rows.filter(row => row.observation === "listed").length;
+  const inconclusive = rows.filter(row => row.observation === "inconclusive").length;
 
   return result({
     tool,
     title,
     target: ip,
-    status: listed.length ? "warning" : "ok",
-    summary: listed.length ? `${ip} appears on ${listed.length} DNSBL-style list(s) checked.` : `${ip} was not listed on the DNSBL-style checks run.`,
+    status: listed || inconclusive ? "warning" : "ok",
+    summary: listed ? `Observed ${listed} listing(s) and ${inconclusive} inconclusive check(s) for ${ip}.`
+      : inconclusive ? "No listing was confirmed, and one or more providers did not return a conclusive result."
+      : "No listing was observed on these providers at the time of the check.",
     details: [
       { label: "DNSBL-style checks", value: rows },
       { label: "Evidence links", value: [`https://check.spamhaus.org/listed/?searchterm=${ip}`, `https://www.abuseipdb.com/check/${ip}`] },
-      { label: "Recommendation", value: listed.length ? "Confirm sending source, abuse reports, compromised hosts, and delisting requirements." : "Continue monitoring reputation if mail delivery or abuse complaints are involved." }
+      { label: "Scope", value: "Provider errors and unrecognized answers are inconclusive. These blocklists do not assess general IP safety." }
     ]
   });
 }
@@ -1546,16 +1757,19 @@ async function loadCloudRanges(provider: string): Promise<CloudRange[]> {
     })).filter((item) => item.cidr);
   }
 
-  const [v4] = await Promise.all([fetchWithTimeout(new URL("https://www.cloudflare.com/ips-v4")).then((response) => response.text())]);
-  return textLines(v4).map((cidr) => ({ provider: "Cloudflare", cidr, service: "Cloudflare edge", region: "GLOBAL" }));
+  if (provider !== "cloudflare") throw new Error("Choose AWS, Google Cloud, or Cloudflare.");
+  const response = await fetchWithTimeout(new URL("https://www.cloudflare.com/ips-v4"));
+  if (!response.ok) throw new Error(`The Cloudflare ranges source returned HTTP ${response.status}.`);
+  return textLines(await response.text()).map((cidr) => ({ provider: "Cloudflare", cidr, service: "Cloudflare edge", region: "GLOBAL" }));
 }
 
 async function runCloudIpRangeLookup(tool: string, title: string, params: Record<string, string | number | boolean>): Promise<ToolResult> {
   const provider = textParam(params, "provider", "aws");
   const ip = textParam(params, "ip");
-  if (!ipv4Parts(ip)) throw new Error("Enter a public IPv4 address for cloud range lookup.");
+  if (net.isIP(ip) !== 4) throw new Error("Enter a public IPv4 address for cloud range lookup.");
   const ranges = await loadCloudRanges(provider);
-  const matches = ranges.filter((range) => ipv4InRange(ip, range.cidr)).slice(0, 20);
+  if (!ranges.length) throw new Error("The provider returned no published IPv4 ranges. Check the source and try again.");
+  const matches = ranges.filter((range) => ipv4InRange(ip, range.cidr));
 
   return result({
     tool,
@@ -1564,19 +1778,26 @@ async function runCloudIpRangeLookup(tool: string, title: string, params: Record
     status: matches.length ? "ok" : "warning",
     summary: matches.length ? `${ip} matched ${matches.length} ${matches[0].provider} public range(s).` : `${ip} did not match the selected provider ranges.`,
     details: [
-      { label: "Matching ranges", value: matches.length ? matches : "No provider range match" },
+      { label: "First 20 matching ranges", value: matches.length ? matches.slice(0, 20) : "No provider range match" },
       { label: "Ranges checked", value: ranges.length },
-      { label: "Recommendation", value: matches.length ? "Use provider metadata to confirm firewall allowlist, logging, and ownership." : "Try another provider or confirm whether this IP is customer-owned, CDN, ISP, or another cloud." }
+      { label: "Scope", value: "These matches describe published IPv4 ranges. They do not establish an individual tenant's identity, authorization, or completeness across private and customer-owned ranges." }
     ]
   });
 }
 
 function formatAllowlist(vendor: string, ranges: CloudRange[]) {
   if (vendor === "cisco") {
-    return ["object-group network QCS_CLOUD_ALLOWLIST", ...ranges.map((range) => ` network-object ${range.cidr}`)];
+    return ["object-group network QCS_CLOUD_ALLOWLIST", ...ranges.map((range) => {
+      const prefix = parseIpv4Cidr(range.cidr);
+      return ` network-object ${prefix.network} ${prefix.mask}`;
+    })];
   }
   if (vendor === "fortigate") {
-    return ranges.flatMap((range, index) => [`config firewall address`, ` edit "qcs_cloud_${index + 1}"`, `  set subnet ${range.cidr}`, " next", "end"]);
+    const objects = ranges.flatMap((range, index) => {
+      const prefix = parseIpv4Cidr(range.cidr);
+      return [` edit "qcs_cloud_${index + 1}"`, `  set subnet ${prefix.network} ${prefix.mask}`, " next"];
+    });
+    return ["config firewall address", ...objects, "end"];
   }
   if (vendor === "paloalto") {
     return ranges.map((range, index) => `<entry name="qcs-cloud-${index + 1}"><ip-netmask>${range.cidr}</ip-netmask></entry>`);
@@ -1589,20 +1810,30 @@ async function runCloudAllowlist(tool: string, title: string, params: Record<str
   const region = textParam(params, "region").toLowerCase();
   const service = textParam(params, "service").toLowerCase();
   const vendor = textParam(params, "vendor", "generic");
-  const limit = Math.min(50, Math.max(1, Number(textParam(params, "limit", "12")) || 12));
-  const ranges = (await loadCloudRanges(provider))
+  const limit = Number(textParam(params, "limit", "12"));
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error("Choose a maximum of 1 to 50 ranges.");
+  if (!["generic", "cisco", "fortigate", "paloalto"].includes(vendor)) throw new Error("Choose a supported firewall format.");
+  const source = await loadCloudRanges(provider);
+  if (!source.length) throw new Error("The provider returned no published IPv4 ranges. Check the source and try again.");
+  const matches = source
     .filter((range) => !region || range.region.toLowerCase().includes(region))
-    .filter((range) => !service || range.service.toLowerCase().includes(service))
-    .slice(0, limit);
+    .filter((range) => !service || range.service.toLowerCase().includes(service));
+  const unique = new Map<string, CloudRange>();
+  for (const range of matches) {
+    const cidr = parseIpv4Cidr(range.cidr).canonical;
+    if (!unique.has(cidr)) unique.set(cidr, { ...range, cidr });
+  }
+  const ranges = [...unique.values()].slice(0, limit);
 
   return result({
     tool,
     title,
     target: `${provider} ${region || "all-regions"} ${service || "all-services"}`,
-    status: ranges.length ? "ok" : "warning",
+    status: ranges.length && unique.size <= limit ? "ok" : "warning",
     summary: ranges.length ? `Generated ${ranges.length} ${vendor} allowlist item(s).` : "No matching cloud ranges found for the selected filters.",
     details: [
       { label: "Matched ranges", value: ranges.length ? ranges : "No ranges matched" },
+      { label: "Coverage", value: `${ranges.length} of ${unique.size} unique matching IPv4 ranges included${unique.size > limit ? ". Result is truncated." : "."}` },
       { label: "Generated allowlist", value: ranges.length ? formatAllowlist(vendor, ranges) : "Adjust provider, region, or service filters." },
       { label: "Change-control note", value: "Validate provider JSON timestamp, object naming, rule direction, and business owner before deploying." }
     ]
@@ -1629,7 +1860,7 @@ function runCidrOverlap(tool: string, title: string, params: Record<string, stri
     status: overlaps.length ? "warning" : "ok",
     summary: overlaps.length ? `Found ${overlaps.length} overlapping CIDR pair(s).` : "No overlapping IPv4 CIDR ranges were found.",
     details: [
-      { label: "Normalized ranges", value: ranges.map((range) => ({ cidr: range.input, start: intToIpv4(range.start), end: intToIpv4(range.end) })) },
+      { label: "Normalized ranges", value: ranges.map((range) => ({ cidr: range.canonical, start: range.network, end: range.broadcast })) },
       { label: "Overlaps", value: overlaps.length ? overlaps : "No overlaps detected" },
       { label: "Planning note", value: "Resolve overlaps before VPN, VPC/VNet peering, route exchange, or firewall object migration." }
     ]
@@ -1654,6 +1885,7 @@ function runCidrSummarizer(tool: string, title: string, params: Record<string, s
     summary: `Reduced ${ranges.length} input range(s) into ${summarized.length} summarized CIDR range(s).`,
     details: [
       { label: "Summarized CIDRs", value: summarized },
+      { label: "Unique addresses covered", value: merged.reduce((count, range) => count + range.end - range.start + 1, 0) },
       { label: "Merged ranges", value: merged.map((range) => ({ start: intToIpv4(range.start), end: intToIpv4(range.end) })) },
       { label: "Review note", value: "Only deploy summaries when every address in the aggregate is owned and intended for the same route or policy." }
     ]
@@ -1662,28 +1894,28 @@ function runCidrSummarizer(tool: string, title: string, params: Record<string, s
 
 function runIpv6Subnet(tool: string, title: string, input: string): ToolResult {
   const parsed = parseIpv6Cidr(input);
-  const count = parsed.hostBits > 64n ? `2^${parsed.hostBits.toString()}` : (1n << parsed.hostBits).toString();
+  const count = parsed.count.toString();
 
   return result({
     tool,
     title,
-    target: `${formatIpv6(parsed.network)}/${parsed.prefix}`,
+    target: parsed.canonical,
     status: "ok",
-    summary: `IPv6 prefix /${parsed.prefix} contains ${count} address(es).`,
+    summary: `IPv6 prefix /${parsed.bits} contains ${count} address(es).`,
     details: [
-      { label: "Network address", value: formatIpv6(parsed.network) },
-      { label: "Last address", value: formatIpv6(parsed.last) },
-      { label: "Prefix length", value: parsed.prefix },
+      { label: "Network address", value: formatAddress(parsed.first, parsed.width) },
+      { label: "Last address", value: formatAddress(parsed.last, parsed.width) },
+      { label: "Prefix length", value: parsed.bits },
       { label: "Address count", value: count },
-      { label: "Planning note", value: parsed.prefix <= 48 ? "Suitable for organization-level allocation planning." : parsed.prefix <= 64 ? "Common LAN/VLAN subnet size." : "Host or point-to-point style allocation." }
+      { label: "Planning note", value: parsed.bits < 64 ? "This range can contain multiple /64 subnets." : parsed.bits === 64 ? "A /64 is commonly used for an IPv6 LAN subnet." : "Verify the intended link or assignment. IPv6 SLAAC commonly expects a /64." }
     ]
   });
 }
 
 function runMtuMss(tool: string, title: string, params: Record<string, string | number | boolean>): ToolResult {
-  const baseMtu = Math.min(9216, Math.max(576, Number(textParam(params, "baseMtu", "1500")) || 1500));
+  const baseMtu = Number(textParam(params, "baseMtu", "1500"));
   const encapsulation = textParam(params, "encapsulation", "ipsec-nat-t");
-  const extra = Math.min(400, Math.max(0, Number(textParam(params, "extraOverhead", "0")) || 0));
+  const extra = Number(textParam(params, "extraOverhead", "0"));
   const overheads: Record<string, number> = {
     "ipsec-nat-t": 74,
     ipsec: 58,
@@ -1693,122 +1925,118 @@ function runMtuMss(tool: string, title: string, params: Record<string, string | 
     pppoe: 8,
     custom: 0
   };
-  const overhead = (overheads[encapsulation] ?? 0) + extra;
-  const effectiveMtu = Math.max(576, baseMtu - overhead);
-  const tcpMss = Math.max(536, effectiveMtu - 40);
+  if (!Number.isInteger(baseMtu) || baseMtu < 576 || baseMtu > 9216) throw new Error("Enter a base MTU from 576 to 9216 bytes.");
+  if (!Number.isInteger(extra) || extra < 0 || extra > 400) throw new Error("Enter extra overhead from 0 to 400 bytes.");
+  if (!Object.hasOwn(overheads, encapsulation)) throw new Error("Choose a supported encapsulation or Custom.");
+  const overhead = overheads[encapsulation] + extra;
+  const effectiveMtu = baseMtu - overhead;
+  const tcpMss = effectiveMtu - 40;
 
   return result({
     tool,
     title,
     target: `${baseMtu} MTU ${encapsulation}`,
     status: effectiveMtu >= 1280 ? "ok" : "warning",
-    summary: `Estimated effective MTU is ${effectiveMtu}; recommended IPv4 TCP MSS is ${tcpMss}.`,
+    summary: `Estimated effective MTU is ${effectiveMtu} bytes and estimated IPv4 TCP MSS is ${tcpMss} bytes.`,
     details: [
       { label: "Calculation", value: [{ baseMtu, encapsulation, overheadBytes: overhead, effectiveMtu, recommendedTcpMss: tcpMss }] },
-      { label: "Troubleshooting note", value: "Confirm with DF-bit ping, PMTUD behavior, tunnel vendor overhead, and application packet captures before changing MSS clamp." }
+      { label: "Scope", value: "Encapsulation presets are estimates. The TCP MSS uses fixed IPv4 and TCP headers. Check the actual outer header, encryption padding, and tunnel parameters before applying a setting." },
+      ...(effectiveMtu < 1280 ? [{ label: "MTU review", value: "The estimate falls below the 1280-byte IPv6 minimum link MTU. Recheck the planned path and tunnel overhead." }] : []),
+      { label: "Troubleshooting note", value: "Confirm the measured path MTU and tunnel vendor overhead before changing the MSS clamp." }
     ]
   });
 }
 
 async function runHttp3Quic(tool: string, title: string, input: string): Promise<ToolResult> {
-  const url = normalizeHttpUrl(input);
-  const host = normalizeHostname(url.href, { allowUrl: true });
-  await assertPublicResolvedHost(host);
-  const response = await fetchWithTimeout(url, { method: "GET", redirect: "follow" });
+  const url = webToolUrl(input);
+  const { response, end } = await readPublicWeb(url, { follow: true });
+  const host = response.url.hostname;
   const altSvc = response.headers.get("alt-svc") || "";
-  const httpsRecords = (await dns.resolve(host, "HTTPS").catch(() => [])) as unknown[];
-  const h3 = /h3/i.test(altSvc) || JSON.stringify(httpsRecords).toLowerCase().includes("h3");
+  const dnsReply = net.isIP(host.replace(/^\[|\]$/g, "")) ? null : await readDnsJson("https://dns.google/resolve", host, 65);
+  const records = dnsReply?.code === 0 && !dnsReply.truncated ? dnsReply.records : [];
+  const advertisement = advertisesHttp3(response.url.protocol === "https:" ? altSvc : "", records.map(record => record.data));
+  const advertised = advertisement.header || advertisement.dns;
 
   return result({
     tool,
     title,
     target: url.href,
-    status: h3 ? "ok" : "warning",
-    summary: h3 ? `${host} advertises HTTP/3 or QUIC readiness signals.` : `${host} did not expose HTTP/3 signals in the checks run.`,
+    status: advertised && end === "response" ? "ok" : "warning",
+    summary: advertised ? "An HTTP/3 advertisement was observed." : "No HTTP/3 advertisement was confirmed in the available evidence.",
     details: [
+      { label: "Observed response URL", value: response.url.href },
       { label: "Alt-Svc header", value: altSvc || "Missing" },
-      { label: "HTTPS/SVCB DNS records", value: httpsRecords.length ? toDetailRows(httpsRecords) : "No HTTPS/SVCB records returned" },
-      { label: "Recommendation", value: h3 ? "Confirm CDN/browser telemetry and fallback behavior." : "Enable HTTP/3 at CDN/edge if it fits browser and application requirements." }
+      { label: "Header advertises HTTP/3", value: advertisement.header },
+      { label: "DNS advertises HTTP/3", value: advertisement.dns },
+      { label: "DNS HTTPS records", value: records.length ? records.map(({ name, data, ttl }) => ({ name, data, ttl: ttl ?? "Unknown" }))
+        : dnsReply && !dnsReply.truncated && [0, 3].includes(dnsReply.code) ? "No HTTPS record observed" : "Lookup unavailable or not applicable" },
+      { label: "Scope", value: "Reads Alt-Svc and a Google Public DNS HTTPS answer for the observed hostname. This does not establish a QUIC connection." }
     ]
   });
 }
 
 async function runCspAnalyzer(tool: string, title: string, input: string): Promise<ToolResult> {
-  const url = normalizeHttpUrl(input);
-  const host = normalizeHostname(url.href, { allowUrl: true });
-  await assertPublicResolvedHost(host);
-  const response = await fetchWithTimeout(url, { method: "GET", redirect: "follow" });
+  const url = webToolUrl(input);
+  const { response, end } = await readPublicWeb(url, { follow: true });
   const csp = response.headers.get("content-security-policy") || "";
-  const lower = csp.toLowerCase();
-  const findings = [
-    !csp && "Missing Content-Security-Policy header.",
-    lower.includes("'unsafe-inline'") && "unsafe-inline is present.",
-    lower.includes("'unsafe-eval'") && "unsafe-eval is present.",
-    /(^|;)\s*default-src\s+[^;]*\*/i.test(csp) && "default-src includes wildcard.",
-    !/frame-ancestors/i.test(csp) && "frame-ancestors directive is missing.",
-    !/report-uri|report-to/i.test(csp) && "CSP reporting endpoint is missing."
-  ].filter(Boolean) as string[];
+  const reportOnly = response.headers.get("content-security-policy-report-only");
+  const findings = inspectEnforcedCsp(csp);
+  if (end !== "response" || response.status < 200 || response.status >= 300) findings.push("A successful final response was not observed.");
 
   return result({
     tool,
     title,
     target: url.href,
     status: !csp || findings.length ? "warning" : "ok",
-    summary: csp ? `CSP found with ${findings.length} review finding(s).` : "No CSP header was found.",
+    summary: csp ? `Observed an enforced policy with ${findings.length} review finding(s).` : "No enforcing CSP header was observed.",
     details: [
+      { label: "Observed response URL", value: response.url.href },
       { label: "CSP header", value: csp || "Missing" },
+      { label: "Report-only CSP", value: reportOnly || "Not observed" },
       { label: "Findings", value: findings.length ? findings : "No common CSP issues detected" },
-      { label: "Recommendation", value: "Tune CSP in report-only mode first, then enforce after testing critical user journeys." }
+      { label: "Scope", value: "Policy lint only. Browser enforcement, document meta policies, delivered reports, and effective restrictions across multiple policies require separate validation." }
     ]
   });
 }
 
 async function runCorsChecker(tool: string, title: string, input: string): Promise<ToolResult> {
-  const url = normalizeHttpUrl(input);
-  const host = normalizeHostname(url.href, { allowUrl: true });
-  await assertPublicResolvedHost(host);
+  const url = webToolUrl(input);
   const testOrigin = "https://qcs-cors-test.example";
-  const response = await fetchWithTimeout(url, { method: "GET", redirect: "manual", headers: { origin: testOrigin } });
-  const allowOrigin = response.headers.get("access-control-allow-origin") || "";
-  const allowCredentials = response.headers.get("access-control-allow-credentials") || "";
-  const reflected = allowOrigin === testOrigin;
-  const wildcard = allowOrigin === "*";
-  const risky = reflected || (wildcard && /true/i.test(allowCredentials));
+  const { response } = await readPublicWeb(url, { origin: testOrigin });
+  const { allowOrigin, allowCredentials, vary, findings } = interpretCors(response.headers, testOrigin, response.status);
 
   return result({
     tool,
     title,
     target: url.href,
-    status: risky ? "warning" : "ok",
-    summary: risky ? "CORS policy needs review for reflected or credentialed exposure." : "No high-risk CORS pattern was observed in this simple check.",
+    status: findings.length ? "warning" : "ok",
+    summary: findings.length ? "The observed CORS headers have review items." : "No listed CORS header finding was observed in this response.",
     details: [
-      { label: "CORS headers", value: [{ allowOrigin: allowOrigin || "missing", allowCredentials: allowCredentials || "missing", vary: response.headers.get("vary") || "missing" }] },
-      { label: "Finding", value: risky ? "Review origin allowlist and credential behavior." : "Simple origin reflection was not observed." },
-      { label: "Note", value: "This is a non-invasive header check, not a full API authorization test." }
+      { label: "HTTP status", value: response.status },
+      { label: "CORS headers", value: [{ allowOrigin: allowOrigin || "missing", allowCredentials: allowCredentials || "missing", vary: vary || "missing" }] },
+      { label: "Findings", value: findings.length ? findings : "None in these header checks" },
+      { label: "Scope", value: "One unauthenticated response. Redirects, preflight responses, and API authorization behavior were not tested." }
     ]
   });
 }
 
 function runFirewallShadow(tool: string, title: string, params: Record<string, string | number | boolean>): ToolResult {
-  const lines = textLines(textParam(params, "rules"));
-  const seen = new Map<string, number>();
-  const findings: Record<string, string | number | boolean>[] = [];
-  lines.forEach((line, index) => {
-    const normalized = line.toLowerCase().replace(/\s+/g, " ");
-    if (seen.has(normalized)) findings.push({ line: index + 1, severity: "medium", finding: `Duplicate of line ${seen.get(normalized)}` });
-    seen.set(normalized, index + 1);
-    if (/\b(any\s+any|0\.0\.0\.0\/0|permit\s+ip\s+any\s+any|allow\s+all)\b/i.test(line)) findings.push({ line: index + 1, severity: "high", finding: "Broad any-any or allow-all pattern" });
-    if (/\bdisabled\b|\bunused\b/i.test(line)) findings.push({ line: index + 1, severity: "low", finding: "Disabled/unused marker found" });
-  });
+  const mode = textParam(params, "vendor", "generic");
+  const supplied = typeof params.rules === "string" ? params.rules : "";
+  if (!["generic", "fortigate", "paloalto"].includes(mode)) throw new Error("Choose Generic, FortiGate, or Palo Alto rule text.");
+  if (!supplied.trim()) throw new Error("Paste sanitized firewall rules to review.");
+  const { inspected, findings } = reviewFirewallText(supplied, mode);
 
   return result({
     tool,
     title,
-    target: `${lines.length} rule line(s)`,
-    status: findings.some((item) => item.severity === "high") ? "warning" : "ok",
-    summary: `Analyzed ${lines.length} rule line(s) and found ${findings.length} cleanup signal(s).`,
+    target: `${inspected} rule line(s)`,
+    status: findings.length || !inspected ? "warning" : "ok",
+    summary: `Reviewed ${inspected} line(s) and found ${findings.length} heuristic finding(s).`,
     details: [
-      { label: "Findings", value: findings.length ? findings : "No duplicate or broad-rule patterns detected" },
+      { label: "Findings", value: !inspected ? "No nonempty rule statements were found."
+        : findings.length ? findings : "No duplicate or broad-rule patterns detected" },
+      { label: "Scope", value: "A line-level review of at most 500 entries. Exact repeats are recognized in Generic mode. Object expansion, ordering, and vendor-specific shadowing are not evaluated." },
       { label: "Cleanup priorities", value: ["Review broad allow rules first.", "Group duplicate objects and services.", "Confirm hit counts before removal.", "Keep rollback and evidence for every policy change."] }
     ]
   });
@@ -1821,11 +2049,19 @@ function runVpnIpsec(tool: string, title: string, params: Record<string, string 
   const dhGroup = Number(textParam(params, "dhGroup", "14"));
   const pfs = textParam(params, "pfs", "yes");
   const lifetime = Number(textParam(params, "lifetimeSeconds", "3600"));
+  if (!new Set(["ikev1", "ikev2"]).has(ikeVersion)) throw new Error("Choose an IKE version.");
+  if (!Number.isInteger(dhGroup) || dhGroup < 1 || dhGroup > 31) throw new Error("Enter a DH group from 1 to 31.");
+  if (pfs !== "yes" && pfs !== "no") throw new Error("Choose whether PFS is enabled.");
+  if (!Number.isInteger(lifetime) || lifetime < 300 || lifetime > 86_400) throw new Error("Enter a Phase 2 lifetime from 300 to 86400 seconds.");
+  const authenticatedEncryption = /gcm|ccm|chacha20.poly1305/.test(encryption);
+  const noIntegrity = !integrity || /^(?:none|null|n\/a)$/.test(integrity);
   const findings = [
     ikeVersion === "ikev1" && "IKEv1 is legacy; use IKEv2 where possible.",
     /3des|des|md5|sha1/.test(`${encryption} ${integrity}`) && "Legacy crypto detected.",
     dhGroup < 14 && "DH group below 14 should be reviewed.",
     pfs !== "yes" && "PFS is disabled.",
+    authenticatedEncryption && !noIntegrity && "Check the vendor proposal syntax. AEAD algorithms such as AES-GCM do not use a separate integrity transform for the same proposal.",
+    !authenticatedEncryption && noIntegrity && "This encryption value is not recognized as AEAD. Review the missing integrity setting with the peer and vendor documentation.",
     (lifetime < 900 || lifetime > 28800) && "Phase 2 lifetime is outside common operational ranges."
   ].filter(Boolean) as string[];
 
@@ -1834,48 +2070,44 @@ function runVpnIpsec(tool: string, title: string, params: Record<string, string 
     title,
     target: `${ikeVersion} ${encryption} ${integrity} DH${dhGroup}`,
     status: findings.length ? "warning" : "ok",
-    summary: findings.length ? `Found ${findings.length} VPN/IPsec proposal review item(s).` : "VPN/IPsec proposal looks reasonable for common modern baselines.",
+    summary: findings.length ? `Found ${findings.length} VPN/IPsec proposal review item(s).` : "The submitted proposal passed the covered checks.",
     details: [
       { label: "Proposal", value: [{ ikeVersion, encryption, integrity, dhGroup, pfs, lifetimeSeconds: lifetime }] },
       { label: "Findings", value: findings.length ? findings : "No common proposal risks detected" },
+      { label: "Scope", value: "This reviews the supplied values. Confirm the peer proposal, IKE PRF, negotiated algorithms, and vendor support separately." },
       { label: "Evidence to collect", value: ["IKE SA details", "IPsec SA counters", "NAT-T status", "proxy IDs/selectors", "logs around negotiation time", "packet capture if selectors or NAT are suspected"] }
     ]
   });
 }
 
-function captureFilter(protocol: string, sourceIp: string, destinationIp: string, port?: number) {
-  const parts: string[] = [];
-  if (protocol !== "ip") parts.push(protocol);
-  if (sourceIp && destinationIp) parts.push(`host ${sourceIp} and host ${destinationIp}`);
-  else if (sourceIp) parts.push(`src host ${sourceIp}`);
-  else if (destinationIp) parts.push(`dst host ${destinationIp}`);
-  if ((protocol === "tcp" || protocol === "udp") && port) parts.push(`port ${port}`);
-  return parts.length ? parts.join(" and ") : "ip";
-}
-
 function runPacketCaptureFilter(tool: string, title: string, params: Record<string, string | number | boolean>): ToolResult {
   const sourceIp = textParam(params, "sourceIp");
   const destinationIp = textParam(params, "destinationIp");
-  if (sourceIp && !net.isIP(sourceIp)) throw new Error("Source IP must be valid.");
-  if (destinationIp && !net.isIP(destinationIp)) throw new Error("Destination IP must be valid.");
   const protocol = textParam(params, "protocol", "tcp");
   const portRaw = textParam(params, "port");
-  const port = portRaw ? Number(portRaw) : undefined;
-  if (port && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error("Port must be 1-65535.");
-  const iface = textParam(params, "interfaceName", "<interface>");
-  const bpf = captureFilter(protocol, sourceIp, destinationIp, port);
+  if (portRaw && !/^\d{1,5}$/.test(portRaw)) throw new Error("Port must be 1–65535.");
+  const iface = textParam(params, "interfaceName");
+  if (iface && !/^[a-zA-Z0-9_./:][a-zA-Z0-9_./:-]{0,63}$/.test(iface)) throw new Error("Enter one valid interface name.");
+  const { bpf, display, acl, family } = buildCaptureFilters({ sourceIp, destinationIp, protocol, port: portRaw ? Number(portRaw) : undefined });
 
   return result({
     tool,
     title,
     target: bpf,
     status: !sourceIp && !destinationIp ? "warning" : "ok",
-    summary: `Generated capture filters for: ${bpf}.`,
+    summary: `Generated IPv${family} filter syntax.`,
     details: [
-      { label: "BPF / tcpdump", value: [`tcpdump -ni ${iface} '${bpf}'`] },
-      { label: "Wireshark display filter", value: [bpf.replace(/\band\b/g, "&&").replace(/\bhost\s+/g, "ip.addr == ").replace(/\bport\s+(\d+)/g, "tcp.port == $1 || udp.port == $1")] },
-      { label: "FortiGate sniffer", value: [`diagnose sniffer packet ${iface} '${bpf}' 4 100 a`] },
-      { label: "Cisco ACL capture filter", value: [`permit ${protocol} ${sourceIp ? `host ${sourceIp}` : "any"} ${destinationIp ? `host ${destinationIp}` : "any"}${port ? ` eq ${port}` : ""}`] },
+      { label: "BPF / Wireshark capture filter", value: bpf },
+      { label: "Wireshark display filter", value: display },
+      ...(family === 6 && protocol !== "ip" ? [{
+        label: "IPv6 extension headers",
+        value: "The generated capture filter may skip packets with IPv6 extension headers. The display filter can match those headers' payloads in an existing capture."
+      }] : []),
+      ...(iface ? [
+        { label: "tcpdump command", value: [`tcpdump -ni ${iface} '${bpf}'`] },
+        { label: "FortiGate sniffer command", value: [`diagnose sniffer packet ${iface} '${bpf}' 4 100 a`] }
+      ] : []),
+      ...(acl ? [{ label: "Cisco IPv4 ACL capture filter", value: acl }] : []),
       { label: "Safety note", value: "Keep filters narrow and treat packet captures as sensitive evidence." }
     ]
   });
@@ -1883,9 +2115,13 @@ function runPacketCaptureFilter(tool: string, title: string, params: Record<stri
 
 function runSdwanSla(tool: string, title: string, params: Record<string, string | number | boolean>): ToolResult {
   const app = textParam(params, "appProfile", "voice");
-  const latency = Number(textParam(params, "latencyMs", "80"));
-  const jitter = Number(textParam(params, "jitterMs", "10"));
-  const loss = Number(textParam(params, "lossPercent", "0.5"));
+  const measurement = (key: string, fallback: string) => {
+    const value = textParam(params, key, fallback);
+    return /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) ? Number(value) : Number.NaN;
+  };
+  const latency = measurement("latencyMs", "80");
+  const jitter = measurement("jitterMs", "10");
+  const loss = measurement("lossPercent", "0.5");
   const profiles: Record<string, { latency: number; jitter: number; loss: number }> = {
     voice: { latency: 150, jitter: 30, loss: 1 },
     video: { latency: 180, jitter: 40, loss: 1 },
@@ -1893,7 +2129,11 @@ function runSdwanSla(tool: string, title: string, params: Record<string, string 
     erp: { latency: 180, jitter: 50, loss: 1 },
     bulk: { latency: 400, jitter: 150, loss: 3 }
   };
-  const target = profiles[app] || profiles.saas;
+  if (!Object.hasOwn(profiles, app)) throw new Error("Choose a supported application profile.");
+  if (!Number.isFinite(latency) || latency < 0 || latency > 1000) throw new Error("Enter latency from 0 to 1000 ms.");
+  if (!Number.isFinite(jitter) || jitter < 0 || jitter > 500) throw new Error("Enter jitter from 0 to 500 ms.");
+  if (!Number.isFinite(loss) || loss < 0 || loss > 100) throw new Error("Enter packet loss from 0 to 100 percent.");
+  const target = profiles[app];
   const score = Math.max(0, Math.round(100 - (latency / target.latency) * 35 - (jitter / target.jitter) * 30 - (loss / target.loss) * 35));
 
   return result({
@@ -1904,6 +2144,8 @@ function runSdwanSla(tool: string, title: string, params: Record<string, string 
     summary: `${app.toUpperCase()} path score is ${score}/100.`,
     details: [
       { label: "Measured metrics", value: [{ latencyMs: latency, jitterMs: jitter, lossPercent: loss, score }] },
+      { label: "Reference thresholds", value: [{ latencyMs: target.latency, jitterMs: target.jitter, lossPercent: target.loss }] },
+      { label: "Scope", value: "The app-fit score uses QCS reference thresholds and weights. Verify the actual application and appliance SLA policy separately." },
       { label: "Recommended policy", value: score >= 75 ? "Eligible for preferred path." : score >= 50 ? "Use as secondary path or monitor closely." : "Avoid for this application unless no better path exists." },
       { label: "Tuning notes", value: ["Measure both directions if possible.", "Separate underlay loss from tunnel loss.", "Track DNS, TCP, TLS, and application response separately for SaaS."] }
     ]
@@ -1911,33 +2153,21 @@ function runSdwanSla(tool: string, title: string, params: Record<string, string 
 }
 
 function runDmarcXmlAnalyzer(tool: string, title: string, params: Record<string, string | number | boolean>): ToolResult {
-  const xml = textParam(params, "xml");
-  if (!xml.includes("<feedback")) throw new Error("Paste a DMARC aggregate XML report.");
-  const org = xml.match(/<org_name>([\s\S]*?)<\/org_name>/i)?.[1]?.trim() || "Unknown reporter";
-  const domain = xml.match(/<policy_published>[\s\S]*?<domain>([\s\S]*?)<\/domain>[\s\S]*?<\/policy_published>/i)?.[1]?.trim() || "Unknown domain";
-  const records = Array.from(xml.matchAll(/<record>([\s\S]*?)<\/record>/gi)).slice(0, 200);
-  const rows = records.map((match) => {
-    const block = match[1];
-    const sourceIp = block.match(/<source_ip>([\s\S]*?)<\/source_ip>/i)?.[1]?.trim() || "unknown";
-    const count = Number(block.match(/<count>([\s\S]*?)<\/count>/i)?.[1]?.trim() || 0);
-    const disposition = block.match(/<disposition>([\s\S]*?)<\/disposition>/i)?.[1]?.trim() || "unknown";
-    const dkim = block.match(/<dkim>([\s\S]*?)<\/dkim>/i)?.[1]?.trim() || "unknown";
-    const spf = block.match(/<spf>([\s\S]*?)<\/spf>/i)?.[1]?.trim() || "unknown";
-    return { sourceIp, count, disposition, dkim, spf };
-  });
-  const total = rows.reduce((sum, row) => sum + row.count, 0);
-  const failed = rows.filter((row) => row.dkim !== "pass" && row.spf !== "pass").reduce((sum, row) => sum + row.count, 0);
+  const { reporter, domain, rows, total, failedBoth, incomplete } = parseDmarcAggregateXml(textParam(params, "xml"));
 
   return result({
     tool,
     title,
     target: domain,
-    status: failed ? "warning" : "ok",
-    summary: `Parsed ${records.length} DMARC row(s) from ${org}; ${failed}/${total} message(s) failed both DKIM and SPF alignment signals.`,
+    status: failedBoth || incomplete ? "warning" : "ok",
+    summary: `Parsed ${rows.length} DMARC row(s) from ${reporter}. ${failedBoth} of ${total} messages failed both alignment checks.`,
     details: [
-      { label: "Report summary", value: [{ reporter: org, domain, rows: records.length, totalMessages: total, failedBoth: failed }] },
-      { label: "Source rows", value: rows.length ? rows.slice(0, 30) : "No record rows found" },
-      { label: "Recommendation", value: failed ? "Investigate failing sources before moving DMARC toward reject." : "Use report trend data to move policy toward stronger enforcement." }
+      { label: "Report summary", value: [{ reporter, domain, rows: rows.length, totalMessages: total, failedBoth, incomplete }] },
+      { label: "Source rows", value: rows.slice(0, 30) },
+      { label: "Rows displayed", value: `${Math.min(30, rows.length)} of ${rows.length}. Totals include all rows in the report.` },
+      { label: "Recommendation", value: failedBoth || incomplete
+        ? "Review failing sources and incomplete alignment evidence before changing enforcement."
+        : "Compare aggregate report trends before changing enforcement." },
     ]
   });
 }
@@ -1989,23 +2219,24 @@ function chooseRandom(chars: string) {
   return chars[randomInt(0, chars.length)];
 }
 
-function shuffled(value: string[]) {
-  const items = [...value];
-  for (let index = items.length - 1; index > 0; index -= 1) {
-    const swapIndex = randomInt(0, index + 1);
-    [items[index], items[swapIndex]] = [items[swapIndex], items[index]];
-  }
-  return items;
-}
-
 function runStrongPasswordGenerator(tool: string, title: string, params: Record<string, string | number | boolean>): ToolResult {
   const mode = textParam(params, "mode", "password");
-  const length = Math.min(80, Math.max(12, Number(textParam(params, "length", "20")) || 20));
-  const quantity = Math.min(20, Math.max(1, Number(textParam(params, "quantity", "5")) || 5));
-  const words = Math.min(8, Math.max(4, Number(textParam(params, "words", "5")) || 5));
-  const includeSymbols = textParam(params, "includeSymbols", "yes") !== "no";
-  const excludeAmbiguous = textParam(params, "excludeAmbiguous", "yes") !== "no";
-  const ambiguous = /[Il1O0]/g;
+  if (mode !== "password" && mode !== "passphrase") throw new Error("Choose password or passphrase.");
+  function integerOption(key: string, fallback: number, min: number, max: number) {
+    const value = textParam(params, key, String(fallback));
+    const parsed = Number(value);
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed)) throw new Error(`${key} must be a whole number.`);
+    return Math.min(max, Math.max(min, parsed));
+  }
+  function enabled(key: string) {
+    const value = textParam(params, key, "yes").toLowerCase();
+    if (["yes", "true"].includes(value)) return true;
+    if (["no", "false"].includes(value)) return false;
+    throw new Error(`${key} must be yes or no.`);
+  }
+  const quantity = integerOption("quantity", 5, 1, 20);
+  const includeSymbols = enabled("includeSymbols");
+  const excludeAmbiguous = enabled("excludeAmbiguous");
   const lower = excludeAmbiguous ? "abcdefghijkmnopqrstuvwxyz" : "abcdefghijklmnopqrstuvwxyz";
   const upper = excludeAmbiguous ? "ABCDEFGHJKLMNPQRSTUVWXYZ" : "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const numbers = excludeAmbiguous ? "23456789" : "0123456789";
@@ -2014,9 +2245,10 @@ function runStrongPasswordGenerator(tool: string, title: string, params: Record<
   const fullPool = pools.join("");
 
   if (mode === "passphrase") {
+    const words = integerOption("words", 5, 4, 8);
     const outputs = Array.from({ length: quantity }, () => {
       const selected = Array.from({ length: words }, () => passwordWords[randomInt(0, passwordWords.length)]);
-      return `${selected.join("-")}-${randomInt(10, 99)}${includeSymbols ? chooseRandom(symbols) : ""}`;
+      return `${selected.join("-")}-${randomInt(10, 100)}${includeSymbols ? chooseRandom(symbols) : ""}`;
     });
     const entropy = Math.round(words * Math.log2(passwordWords.length) + Math.log2(90) + (includeSymbols ? Math.log2(symbols.length) : 0));
     return result({
@@ -2033,13 +2265,16 @@ function runStrongPasswordGenerator(tool: string, title: string, params: Record<
     });
   }
 
+  const length = integerOption("length", 20, 12, 80);
   const outputs = Array.from({ length: quantity }, () => {
-    const required = pools.map((pool) => chooseRandom(pool));
-    const remaining = Array.from({ length: Math.max(0, length - required.length) }, () => chooseRandom(fullPool));
-    const password = shuffled([...required, ...remaining]).join("");
-    return excludeAmbiguous ? password.replace(ambiguous, () => chooseRandom(fullPool.replace(ambiguous, ""))) : password;
+    for (let attempt = 0; attempt < 128; attempt += 1) {
+      const candidate = Array.from({ length }, () => chooseRandom(fullPool));
+      if (pools.every(pool => candidate.some(character => pool.includes(character)))) return candidate.join("");
+    }
+    throw new Error("Could not generate a password with the requested character classes. Try again.");
   });
-  const entropy = Math.round(length * Math.log2(fullPool.length));
+  const searchSpace = countCharacterPasswords(length, fullPool.length, pools.map(pool => pool.length), false);
+  const entropy = Math.round(Math.log2(Number(searchSpace)));
 
   return result({
     tool,
@@ -2203,47 +2438,36 @@ export async function POST(request: Request) {
   const payload = parsed.data;
   const tool = getNetworkUtilityTool(payload.tool);
   if (!tool) return jsonError("Unknown network tool.", 404);
+  const { slug, category, title } = tool;
+
+  async function recordEvent(name: "network_tool_run" | "network_tool_error", status?: ToolResult["status"]) {
+    if (!payload.consent.analytics) return;
+    try {
+      await createEvent(
+        {
+          name,
+          sessionId: payload.sessionId,
+          metadata: {
+            tool: slug,
+            category,
+            ...(status ? { status } : {}),
+            durationMs: Date.now() - startedAt
+          },
+          consent: payload.consent
+        },
+        await requestContext()
+      );
+    } catch {
+      console.warn("Network tool usage analytics could not be recorded.");
+    }
+  }
 
   try {
-    const output = await runTool(tool.slug, tool.title, payload.target, payload.port, payload.params);
-
-    if (payload.consent.analytics) {
-      await createEvent(
-        {
-          name: "network_tool_run",
-          sessionId: payload.sessionId,
-          metadata: {
-            tool: tool.slug,
-            category: tool.category,
-            status: output.status,
-            target: output.target,
-            durationMs: Date.now() - startedAt
-          },
-          consent: payload.consent
-        },
-        await requestContext()
-      );
-    }
-
-    return NextResponse.json({ ok: true, result: output });
+    const output = await runTool(slug, title, payload.target, payload.port, payload.params);
+    await recordEvent("network_tool_run", output.status);
+    return NextResponse.json({ ok: true, result: output }, { headers: noStoreHeaders });
   } catch (error) {
-    if (payload.consent.analytics) {
-      await createEvent(
-        {
-          name: "network_tool_error",
-          sessionId: payload.sessionId,
-          metadata: {
-            tool: tool.slug,
-            category: tool.category,
-            error: errorMessage(error),
-            durationMs: Date.now() - startedAt
-          },
-          consent: payload.consent
-        },
-        await requestContext()
-      );
-    }
-
+    await recordEvent("network_tool_error");
     return jsonError(errorMessage(error), 400);
   }
 }

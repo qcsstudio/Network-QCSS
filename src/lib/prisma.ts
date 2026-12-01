@@ -1,10 +1,12 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { Pool } from "pg";
+import { createScopedPublication, scopedPublicationEnabled } from "./qcs-publication/scoped-publication";
 
 type PrismaGlobal = {
   prisma?: PrismaClient;
   pgPool?: Pool;
+  scopedPublication?: ReturnType<typeof createScopedPublication>;
 };
 
 const prismaGlobal = globalThis as typeof globalThis & PrismaGlobal;
@@ -33,10 +35,18 @@ export function getPrismaClient() {
   const config = connectionConfig(connectionString);
   const pool = new Pool({ connectionString: config.connectionString });
   const adapter = new PrismaPg(pool, { schema: config.schema });
-  const prisma = new PrismaClient({ adapter });
+  const publication = scopedPublicationEnabled() ? createScopedPublication(adapter, pool) : undefined;
+  const prisma = new PrismaClient({ adapter: publication?.adapter ?? adapter });
 
   prismaGlobal.pgPool = pool;
+  prismaGlobal.scopedPublication = publication;
   prismaGlobal.prisma = prisma;
-
   return prisma;
+}
+
+export function retryScopedPublication(eventId?: string) {
+  getPrismaClient();
+  const publication = prismaGlobal.scopedPublication;
+  if (!publication) throw new Error("Scoped publication is disabled.");
+  return publication.retryPending(eventId);
 }

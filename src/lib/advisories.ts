@@ -721,13 +721,17 @@ async function previouslyProcessedCandidate(sourceId: string, item: AdvisoryCand
   if(isReviewedAdvisoryFamily(item))return true;
   const existing = await getPrismaClient().securityAdvisory.findFirst({
     where: { OR: [{ sourceId, externalId: item.externalId }, { slug: item.slug }] },
-    select: { id: true, editorialOverride: true, editorialTrace: true }
+    select: {
+      id: true, editorialOverride: true, editorialTrace: true, contentHash: true,
+      revisions: { orderBy: { version: "desc" }, take: 1, select: { contentHash: true } }
+    }
   });
   if (!existing) return false;
   if (existing.editorialOverride) {
     await getPrismaClient().securityAdvisory.update({ where: { id: existing.id }, data: { lastVerifiedAt: new Date() } });
     return true;
   }
+  if (existing.revisions[0]?.contentHash !== existing.contentHash) return false;
   const trace = existing.editorialTrace;
   if (!trace || typeof trace !== "object" || Array.isArray(trace)) return false;
   if ((trace as Record<string, unknown>).sourceFingerprint !== item.contentHash) return false;
@@ -765,7 +769,7 @@ async function storeCandidate(sourceId: string, item: AdvisoryCandidate) {
     await prisma.securityAdvisory.update({ where: { id: existing.id }, data: { lastVerifiedAt: new Date() } });
     return { advisory: existing, revision: existing.revisions[0]?.version || 1, changed: false };
   }
-  if (existing?.contentHash === item.contentHash) {
+  if (existing?.contentHash === item.contentHash && existing.revisions[0]?.contentHash === item.contentHash) {
     await prisma.securityAdvisory.update({ where: { id: existing.id }, data: { lastVerifiedAt: new Date() } });
     return { advisory: existing, revision: existing.revisions[0]?.version || 1, changed: false };
   }
@@ -800,14 +804,16 @@ async function storeCandidate(sourceId: string, item: AdvisoryCandidate) {
   };
 
   if (!existing) {
-    const created = await prisma.securityAdvisory.create({ data: { sourceId, ...data } });
-    await prisma.securityAdvisoryRevision.create({
+    const created = await prisma.securityAdvisory.create({
       data: {
-        advisoryId: created.id,
-        version: 1,
-        contentHash: item.contentHash,
-        changes: inputJson(["created"]),
-        payload: advisoryRevisionPayload(item.payload, data)
+        sourceId,
+        ...data,
+        revisions: { create: {
+          version: 1,
+          contentHash: item.contentHash,
+          changes: inputJson(["created"]),
+          payload: advisoryRevisionPayload(item.payload, data)
+        } }
       }
     });
     return { advisory: created, revision: 1, changed: true };
@@ -815,14 +821,16 @@ async function storeCandidate(sourceId: string, item: AdvisoryCandidate) {
 
   const revision = (existing.revisions[0]?.version || 0) + 1;
   const changedFields = changesBetween(existing, item);
-  const updated = await prisma.securityAdvisory.update({ where: { id: existing.id }, data });
-  await prisma.securityAdvisoryRevision.create({
+  const updated = await prisma.securityAdvisory.update({
+    where: { id: existing.id, updatedAt: existing.updatedAt },
     data: {
-      advisoryId: existing.id,
-      version: revision,
-      contentHash: item.contentHash,
-      changes: inputJson(changedFields),
-      payload: advisoryRevisionPayload(item.payload, data)
+      ...data,
+      revisions: { create: {
+        version: revision,
+        contentHash: item.contentHash,
+        changes: inputJson(changedFields),
+        payload: advisoryRevisionPayload(item.payload, data)
+      } }
     }
   });
   return { advisory: updated, revision, changed: true };

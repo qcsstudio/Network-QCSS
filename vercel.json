@@ -22,5 +22,8 @@
       "schedule": "35 2 * * 1-5"
     }
   ],
-  "buildCommand": "node scripts/verifygrid-production-preflight.mjs && npm run build"
+  "buildCommand": "node scripts/scoped-publisher-release-check.mjs && npm run build",
+  "name": "qcssstudio",
+  "installCommand": "npm ci",
+  "version": 2
 }

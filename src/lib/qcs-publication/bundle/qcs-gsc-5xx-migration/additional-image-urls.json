@@ -1,0 +1,37 @@
+{
+  "property": "https://www.qcsstudio.com/",
+  "googleExportDate": "2026-12-01",
+  "sourceIssue": "Not found (404)",
+  "urls": [
+    {
+      "path": "/security-advisories/cisco-cisco-sa-clamav-wuuvvd26/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-11-17"
+    },
+    {
+      "path": "/security-advisories/cisco-cisco-sa-asaftd-vpn-dos-dzv4mqff/opengraph-image",
+      "kind": "social-image",
+      "googleLastCrawled": "2026-11-16"
+    },
+    {
+      "path": "/security-advisories/cisco-cisco-sa-clamav-wuuvvd26/opengraph-image",
+      "kind": "social-image",
+      "googleLastCrawled": "2026-11-16"
+    },
+    {
+      "path": "/security-advisories/cisco-cisco-sa-hardening-iosxr-qg64ncm/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-11-16"
+    },
+    {
+      "path": "/security-advisories/cisco-cisco-sa-ucs-uefi-sb-bypass-eb6xc5gw/visual",
+      "kind": "hero-image",
+      "googleLastCrawled": "2026-11-15"
+    },
+    {
+      "path": "/security-advisories/cisco-cisco-sa-ucs-uefi-sb-bypass-eb6xc5gw/opengraph-image",
+      "kind": "social-image",
+      "googleLastCrawled": "2026-11-15"
+    }
+  ]
+}

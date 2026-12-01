@@ -235,18 +235,41 @@ function mapContentPost(record: {
   };
 }
 
-async function addRevision(postId: string, content: BlogPost, action: string, actor: string) {
-  const prisma = getPrismaClient();
-  const latest = await prisma.contentRevision.findFirst({ where: { postId }, orderBy: { version: "desc" }, select: { version: true } });
-  await prisma.contentRevision.create({
-    data: {
-      postId,
-      version: (latest?.version || 0) + 1,
-      action,
-      actor,
-      content: inputJson(content)
-    }
-  });
+const editorialRevisions = { revisions: { orderBy: { version: "desc" as const }, take: 20 } };
+
+function loadContentPost(id: string) {
+  return getPrismaClient().contentPost.findUnique({ where: { id }, include: editorialRevisions });
+}
+
+function revisionData(content: BlogPost, action: string, actor: string, version = 1) {
+  return { version, action, actor, content: inputJson(content) };
+}
+
+type LoadedContentPost = NonNullable<Awaited<ReturnType<typeof loadContentPost>>>;
+type ContentEdit = { content: unknown; sourceUrl: string };
+
+async function saveContentRevision(existing: LoadedContentPost, data: Prisma.ContentPostUpdateInput, content: BlogPost,
+  action: string, actor: string, editedContent?: BlogPost) {
+  // A nested write commits editorial state and its revision under one fence.
+  // The revision's unique version also catches another writer of the same row.
+  const version = existing.revisions[0]?.version ?? 0;
+  const revisions = editedContent
+    ? [revisionData(editedContent, "updated", actor, version + 1), revisionData(content, action, actor, version + 2)]
+    : [revisionData(content, action, actor, version + 1)];
+  const record = await getPrismaClient().$transaction(tx => tx.contentPost.update({
+    where: { id: existing.id, status: existing.status, updatedAt: existing.updatedAt },
+    data: { ...data, revisions: { create: revisions } },
+    include: editorialRevisions
+  }));
+  return mapContentPost(record);
+}
+
+function draftChanges(content: BlogPost, sourceUrl: string): Prisma.ContentPostUpdateInput {
+  return {
+    slug: content.slug, title: content.title, content: inputJson(content), sourceUrl,
+    status: "draft", approvedAt: null, approvedBy: null, publishedAt: null,
+    qualityScore: null, researchTrace: Prisma.DbNull
+  };
 }
 
 export function publicationIssues(post: BlogPost) {
@@ -399,47 +422,37 @@ export async function searchContentPosts(query: ContentPostListQuery): Promise<C
 
 export async function importBuiltInContentPosts(actor: string) {
   const prisma = getPrismaClient();
-  const existing = await prisma.contentPost.findMany({
-    where: { slug: { in: blogPosts.map((post) => post.slug) } },
-    select: { slug: true }
-  });
-  const existingSlugs = new Set(existing.map((post) => post.slug));
-  const missing = blogPosts.filter((post) => !existingSlugs.has(post.slug));
-
-  for (const builtInPost of missing) {
-    const content = parsePost(builtInPost);
-    await prisma.contentPost.create({
-      data: {
-        slug: content.slug,
-        title: content.title,
-        status: "published",
-        content: inputJson(content),
-        sourceUrl: content.sources[0]?.url || "",
-        createdBy: "site-library-import",
-        approvedBy: actor,
-        approvedAt: new Date(),
-        publishedAt: new Date(`${content.publishedAt}T00:00:00.000Z`),
-        revisions: {
-          create: {
-            version: 1,
-            action: "site_library_imported",
-            actor,
-            content: inputJson(content)
-          }
-        }
+  const existing = await prisma.contentPost.findMany({ where: { slug: { in: blogPosts.map(post => post.slug) } }, select: { slug: true } });
+  const existingSlugs = new Set(existing.map(post => post.slug));
+  const missing = blogPosts.filter(post => !existingSlugs.has(post.slug)).map(parsePost);
+  let imported = 0;
+  if (missing.length) {
+    const bySlug = new Map(missing.map(content => [content.slug, content]));
+    imported = await prisma.$transaction(async tx => {
+      const inserted = await tx.contentPost.createManyAndReturn({
+        data: missing.map(content => ({
+          slug: content.slug, title: content.title, status: "published", content: inputJson(content),
+          sourceUrl: content.sources[0]?.url || "", createdBy: "site-library-import", approvedBy: actor,
+          approvedAt: new Date(), publishedAt: new Date(`${content.publishedAt}T00:00:00.000Z`)
+        })),
+        skipDuplicates: true,
+        select: { id: true, slug: true }
+      });
+      if (inserted.length) {
+        await tx.contentRevision.createMany({ data: inserted.map(({ id, slug }) => {
+          const content = bySlug.get(slug);
+          if (!content) throw new Error("Imported article content does not match its source.");
+          return { postId: id, ...revisionData(content, "site_library_imported", actor) };
+        }) });
       }
+      return inserted.length;
     });
   }
-
-  return { imported: missing.length, posts: await listContentPosts() };
+  return { imported, posts: await listContentPosts() };
 }
 
 export async function getContentPost(id: string) {
-  const prisma = getPrismaClient();
-  const record = await prisma.contentPost.findUnique({
-    where: { id },
-    include: { revisions: { orderBy: { version: "desc" }, take: 20 } }
-  });
+  const record = await loadContentPost(id);
   return record ? mapContentPost(record) : null;
 }
 
@@ -454,7 +467,7 @@ export async function createContentPost(
   const researchTrace = editorial
     ? completedResearchTrace(content, editorial.qualityScore, editorial.researchTrace, editorialAutomationFromTrace(null))
     : undefined;
-  const record = await prisma.contentPost.create({
+  const record = await prisma.$transaction(tx => tx.contentPost.create({
     data: {
       slug: content.slug,
       title: content.title,
@@ -462,11 +475,12 @@ export async function createContentPost(
       sourceUrl,
       createdBy: actor,
       qualityScore: editorial?.qualityScore,
-      researchTrace: researchTrace ? inputJson(researchTrace) : undefined
-    }
-  });
-  await addRevision(record.id, content, "created", actor);
-  return getContentPost(record.id);
+      researchTrace: researchTrace ? inputJson(researchTrace) : undefined,
+      revisions: { create: revisionData(content, "created", actor) }
+    },
+    include: editorialRevisions
+  }));
+  return mapContentPost(record);
 }
 
 function completedResearchTrace(
@@ -520,84 +534,64 @@ export async function createResearchedContentPostFromRadar(draft: RadarDraftInpu
 
 export async function updateContentPost(id: string, contentValue: unknown, sourceUrl: string, actor: string) {
   const content = parsePost(contentValue);
-  const prisma = getPrismaClient();
-  const existing = await prisma.contentPost.findUnique({ where: { id } });
+  const existing = await loadContentPost(id);
   if (!existing) return null;
   assertContentPostAction(parseStatus(existing.status), "save");
-  await prisma.contentPost.update({
-    where: { id },
-    data: {
-      slug: content.slug,
-      title: content.title,
-      content: inputJson(content),
-      sourceUrl,
-      status: "draft",
-      approvedAt: null,
-      approvedBy: null,
-      publishedAt: null,
-      qualityScore: null,
-      researchTrace: Prisma.DbNull
-    }
-  });
-  await addRevision(id, content, "updated", actor);
-  return getContentPost(id);
+  return saveContentRevision(existing, draftChanges(content, sourceUrl), content, "updated", actor);
 }
 
 export async function regenerateRadarContentPost(
   id: string,
   actor: string,
-  briefOverride: Partial<Pick<BlogEditorialInput, "slug" | "topic" | "businessAngle" | "keywordCluster">> = {}
+  briefOverride: Partial<Pick<BlogEditorialInput, "slug" | "topic" | "businessAngle" | "keywordCluster">> = {},
+  options: { claimedAt?: Date; edit?: ContentEdit } = {}
 ) {
-  const existing = await getContentPost(id);
-  if (!existing) return null;
-  assertContentPostAction(existing.status, "regenerate");
-  const source = existing.content.sources[0];
-  const primarySourceUrl = existing.sourceUrl || source?.url || "https://www.qcsstudio.com/resources";
+  const original = await loadContentPost(id);
+  if (!original) return null;
+  if (options.claimedAt && original.updatedAt.getTime() !== options.claimedAt.getTime()) {
+    throw new Error("The editorial draft changed while automatic completion was running.");
+  }
+  const status = parseStatus(original.status);
+  if (options.edit) assertContentPostAction(status, "save");
+  assertContentPostAction(options.edit ? "draft" : status, "regenerate");
+  const draft = parsePost(options.edit ? options.edit.content : original.content);
+  const origin = options.edit ? options.edit.sourceUrl : original.sourceUrl;
+  const source = draft.sources[0];
+  const primarySourceUrl = origin || source?.url || "https://www.qcsstudio.com/resources";
   const internalLinks = [
-    ...existing.content.relatedServices.map((link) => link.href),
-    ...existing.content.relatedTools.map((link) => link.href)
+    ...draft.relatedServices.map((link) => link.href),
+    ...draft.relatedTools.map((link) => link.href)
   ];
-  const sources = existing.content.sources
+  const sources = draft.sources
     .filter((item) => isTrustedEditorialUrl(item.url))
     .map((item) => ({ label: sourceName(item.url, item.label), url: item.url }));
   if (!sources.length && isTrustedEditorialUrl(primarySourceUrl)) {
     sources.push({ label: sourceName(primarySourceUrl, source?.label), url: primarySourceUrl });
   }
   const researched = await createResearchedBlog({
-    slug: normalizeRadarSlug(briefOverride.slug || existing.content.slug),
-    topic: briefOverride.topic || existing.content.title,
-    businessAngle: briefOverride.businessAngle || existing.content.answer,
-    keywordCluster: briefOverride.keywordCluster || existing.content.keywords,
+    slug: normalizeRadarSlug(briefOverride.slug || draft.slug),
+    topic: briefOverride.topic || draft.title,
+    businessAngle: briefOverride.businessAngle || draft.answer,
+    keywordCluster: briefOverride.keywordCluster || draft.keywords,
     internalLinks,
-    servicePath: existing.content.relatedServices[0]?.href,
+    servicePath: draft.relatedServices[0]?.href,
     sources,
     mode: "draft"
   });
   const content = researched.content;
-  const researchTrace = completedResearchTrace(content, researched.qualityScore, researched.trace, existing.editorialAutomation);
-  const prisma = getPrismaClient();
-  await prisma.contentPost.update({
-    where: { id },
-    data: {
-      slug: content.slug,
-      title: content.title,
-      content: inputJson(content),
-      sourceUrl: primarySourceUrl,
-      status: "draft",
-      approvedAt: null,
-      approvedBy: null,
-      publishedAt: null,
-      qualityScore: researched.qualityScore,
-      researchTrace: inputJson(researchTrace)
-    }
-  });
-  await addRevision(id, content, "radar_content_regenerated", actor);
-  return getContentPost(id);
+  const currentAutomation = options.edit ? editorialAutomationFromTrace(null) : mapContentPost(original).editorialAutomation;
+  const researchTrace = completedResearchTrace(content, researched.qualityScore, researched.trace, currentAutomation);
+  return saveContentRevision(original, {
+    ...draftChanges(content, primarySourceUrl),
+    qualityScore: researched.qualityScore,
+    researchTrace: inputJson(researchTrace)
+  }, content, "radar_content_regenerated", actor, options.edit ? draft : undefined);
 }
 
 export async function upgradePublishedContentPost(id: string, actor: string) {
-  const existing = await getContentPost(id);
-  if (!existing) return null;
+  const original = await loadContentPost(id);
+  if (!original) return null;
+  const existing = mapContentPost(original);
   if (existing.status !== "published") throw new Error("Only a published article can be upgraded in place.");
   const sources = existing.content.sources
     .filter((item) => isTrustedEditorialUrl(item.url))
@@ -622,19 +616,13 @@ export async function upgradePublishedContentPost(id: string, actor: string) {
     publishedAt: existing.content.publishedAt,
     updatedAt: today
   };
-  const prisma = getPrismaClient();
-  await prisma.contentPost.update({
-    where: { id },
-    data: {
-      content: inputJson(content),
-      qualityScore: researched.qualityScore,
-      researchTrace: inputJson(researched.trace),
-      sourceUrl: sources[0].url,
-      title: content.title
-    }
-  });
-  await addRevision(id, content, "seo_aeo_content_upgraded", actor);
-  return getContentPost(id);
+  return saveContentRevision(original, {
+    content: inputJson(content),
+    qualityScore: researched.qualityScore,
+    researchTrace: inputJson(researched.trace),
+    sourceUrl: sources[0].url,
+    title: content.title
+  }, content, "seo_aeo_content_upgraded", actor);
 }
 
 function sourceName(url: string, current?: string) {
@@ -728,14 +716,16 @@ export async function processEditorialCompletionQueue(limit = 1): Promise<Editor
     if (!editorialAutomationIsDue(state, now)) continue;
 
     const running = startEditorialAutomation(state, now);
+    const claimedAt = new Date(Math.max(Date.now(), record.updatedAt.getTime() + 1));
+    const claimTrace = editorialTraceWithAutomation(record.researchTrace, running);
     const claimed = await prisma.contentPost.updateMany({
       where: { id: record.id, status: "draft", updatedAt: record.updatedAt },
-      data: { researchTrace: inputJson(editorialTraceWithAutomation(record.researchTrace, running)) }
+      data: { researchTrace: inputJson(claimTrace), updatedAt: claimedAt }
     });
     if (!claimed.count) continue;
 
     try {
-      const post = await regenerateRadarContentPost(record.id, "content-editorial-automation");
+      const post = await regenerateRadarContentPost(record.id, "content-editorial-automation", {}, { claimedAt });
       if (!post) throw new Error("The queued draft no longer exists.");
       outcomes.push({
         postId: post.id,
@@ -750,22 +740,18 @@ export async function processEditorialCompletionQueue(limit = 1): Promise<Editor
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Automatic editorial completion failed.";
-      const current = await prisma.contentPost.findUnique({
-        where: { id: record.id },
-        select: { researchTrace: true }
-      });
-      const failedState = finishEditorialAutomation(editorialAutomationFromTrace(current?.researchTrace), { ready: false, error: message });
-      await prisma.contentPost.update({
-        where: { id: record.id },
-        data: { researchTrace: inputJson(editorialTraceWithAutomation(current?.researchTrace, failedState)) }
+      const failedState = finishEditorialAutomation(running, { ready: false, error: message });
+      const recorded = await prisma.contentPost.updateMany({
+        where: { id: record.id, status: "draft", updatedAt: claimedAt },
+        data: { researchTrace: inputJson(editorialTraceWithAutomation(claimTrace, failedState)) }
       });
       outcomes.push({
         postId: record.id,
         slug: record.slug,
-        status: failedState.status,
+        status: recorded.count ? failedState.status : "skipped",
         attempts: failedState.attempts,
         ready: false,
-        message: failedState.lastError
+        message: recorded.count ? failedState.lastError : "The editorial draft changed while automatic completion was running."
       });
     }
   }
@@ -773,79 +759,66 @@ export async function processEditorialCompletionQueue(limit = 1): Promise<Editor
   return outcomes;
 }
 
-export async function approveContentPost(id: string, actor: string) {
-  const prisma = getPrismaClient();
-  const existing = await getContentPost(id);
-  if (!existing) return null;
-  assertContentPostAction(existing.status, "approve");
-  const issues = recordPublicationIssues(existing);
+export async function approveContentPost(id: string, actor: string, edit?: ContentEdit) {
+  const original = await loadContentPost(id);
+  if (!original) return null;
+  const status = parseStatus(original.status);
+  if (edit) assertContentPostAction(status, "save");
+  assertContentPostAction(edit ? "draft" : status, "approve");
+  const content = parsePost(edit ? edit.content : original.content);
+  const issues = edit ? editorialCompletionIssues(content, null, null) : recordPublicationIssues(mapContentPost(original));
   if (issues.length) throw new Error(issues.join(" "));
-  await prisma.contentPost.update({
-    where: { id },
-    data: { status: "approved", approvedAt: new Date(), approvedBy: actor }
-  });
-  await addRevision(id, existing.content, "approved", actor);
-  return getContentPost(id);
+  return saveContentRevision(original, { ...(edit && draftChanges(content, edit.sourceUrl)),
+    status: "approved", approvedAt: new Date(), approvedBy: actor }, content, "approved", actor, edit ? content : undefined);
 }
 
 export async function publishContentPost(id: string, actor: string) {
-  const prisma = getPrismaClient();
-  const existing = await getContentPost(id);
-  if (!existing) return null;
+  const original = await loadContentPost(id);
+  if (!original) return null;
+  const existing = mapContentPost(original);
   assertContentPostAction(existing.status, "publish");
   const issues = recordPublicationIssues(existing);
   if (issues.length) throw new Error(issues.join(" "));
   const today = new Date().toISOString().slice(0, 10);
   const content = { ...existing.content, publishedAt: existing.content.publishedAt || today, updatedAt: today };
-  await prisma.contentPost.update({
-    where: { id },
-    data: { status: "published", content: inputJson(content), publishedAt: new Date(`${content.publishedAt}T00:00:00Z`) }
-  });
-  await addRevision(id, content, "published", actor);
-  return getContentPost(id);
+  return saveContentRevision(original, {
+    status: "published", content: inputJson(content), publishedAt: new Date(`${content.publishedAt}T00:00:00Z`)
+  }, content, "published", actor);
 }
 
 export async function archiveContentPost(id: string, actor: string) {
-  const prisma = getPrismaClient();
-  const existing = await getContentPost(id);
-  if (!existing) return null;
+  const original = await loadContentPost(id);
+  if (!original) return null;
+  const existing = mapContentPost(original);
   assertContentPostAction(existing.status, "archive");
-  await prisma.contentPost.update({ where: { id }, data: { status: "archived" } });
-  await addRevision(id, existing.content, "archived", actor);
-  return getContentPost(id);
+  return saveContentRevision(original, { status: "archived" }, existing.content, "archived", actor);
 }
 
 export async function deleteContentPost(id: string, actor: string) {
-  const prisma = getPrismaClient();
-  const existing = await getContentPost(id);
-  if (!existing) return null;
+  const original = await loadContentPost(id);
+  if (!original) return null;
+  const existing = mapContentPost(original);
   assertContentPostAction(existing.status, "delete");
-  await prisma.contentPost.update({ where: { id }, data: { status: "deleted", approvedAt: null, approvedBy: null, publishedAt: null } });
-  await addRevision(id, existing.content, "deleted", actor);
-  return getContentPost(id);
+  return saveContentRevision(original, { status: "deleted", approvedAt: null, approvedBy: null, publishedAt: null },
+    existing.content, "deleted", actor);
 }
 
 export async function restoreContentPost(id: string, actor: string) {
-  const prisma = getPrismaClient();
-  const existing = await getContentPost(id);
-  if (!existing) return null;
+  const original = await loadContentPost(id);
+  if (!original) return null;
+  const existing = mapContentPost(original);
   assertContentPostAction(existing.status, "restore");
-  await prisma.contentPost.update({ where: { id }, data: { status: "draft", approvedAt: null, approvedBy: null, publishedAt: null } });
-  await addRevision(id, existing.content, "restored", actor);
-  return getContentPost(id);
+  return saveContentRevision(original, { status: "draft", approvedAt: null, approvedBy: null, publishedAt: null },
+    existing.content, "restored", actor);
 }
 
 export async function moveContentPostToDraft(id: string, actor: string) {
-  const prisma = getPrismaClient();
-  const existing = await getContentPost(id);
-  if (!existing) return null;
+  const original = await loadContentPost(id);
+  if (!original) return null;
+  const existing = mapContentPost(original);
   assertContentPostAction(existing.status, "draft");
-  await prisma.contentPost.update({
-    where: { id },
-    data: { status: "draft", approvedAt: null, approvedBy: null, publishedAt: null }
-  });
-  await addRevision(id, existing.content, "moved_to_draft", actor);
-  return getContentPost(id);
+  return saveContentRevision(original, { status: "draft", approvedAt: null, approvedBy: null, publishedAt: null },
+    existing.content, "moved_to_draft", actor);
 }
 
 export async function getPublishedDatabasePosts() {
@@ -890,4 +863,38 @@ export async function getAllPublishedBlogPosts(options: { strict?: boolean; slug
 export async function getPublishedBlogPost(slug: string) {
   const posts = await getAllPublishedBlogPosts({ slug, strict: true });
   return posts.find((post) => post.slug === slug);
+}
+
+// The protected route proves the exact data passed to the artwork renderer.
+// One statement binds ownership, current revision and the content.
+export async function getPublicationResourceArtworkSource(slug: string) {
+  if (!process.env.DATABASE_URL) throw new Error("The publication source is unavailable.");
+  const rows = await getPrismaClient().$queryRaw<{
+    status: string;
+    updatedAt: Date;
+    publishedAt: Date | null;
+    content: unknown;
+    revision: number | null;
+    revisionMatches: boolean | null;
+  }[]>(Prisma.sql`
+    SELECT p."status", p."updatedAt" AT TIME ZONE 'UTC' AS "updatedAt",
+      p."publishedAt" AT TIME ZONE 'UTC' AS "publishedAt",
+      CASE WHEN p."status" = 'published' AND octet_length(p."content"::text) <= 262144
+        THEN p."content" END AS "content",
+      latest."version" AS "revision", latest."matches" AS "revisionMatches"
+    FROM "ContentPost" p LEFT JOIN LATERAL (
+      SELECT "version", "content" = p."content" AS "matches"
+      FROM "ContentRevision" WHERE "postId" = p."id" AND p."status" = 'published'
+      ORDER BY "version" DESC LIMIT 1
+    ) latest ON true WHERE p."slug" = ${slug}
+  `);
+  const row = rows[0];
+  if (!row) {
+    const bundled = blogPosts.find(post => post.slug === slug);
+    return bundled ? { post: bundled, revision: null, updatedAt: bundled.updatedAt } : null;
+  }
+  if (row.status !== "published" || !row.publishedAt || !row.revision || !row.revisionMatches) return null;
+  const parsed = blogPostSchema.safeParse(row.content);
+  if (!parsed.success || parsed.data.slug !== slug) return null;
+  return { post: parsed.data as BlogPost, revision: row.revision, updatedAt: row.updatedAt };
 }
