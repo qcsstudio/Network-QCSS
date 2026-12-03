@@ -6,6 +6,7 @@ import { MarketingScripts } from "@/components/marketing-scripts";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 import { PublicSiteChrome } from "@/components/site-chrome";
+import { VixanPublicTheme } from "@/components/vixan-public-theme";
 import { StructuredData } from "@/components/structured-data";
 import { siteConfig } from "@/lib/content";
 import { createPageMetadata, defaultKeywords } from "@/lib/seo";
@@ -114,6 +115,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         </div>
         <PublicSiteChrome><SiteFooter /></PublicSiteChrome>
         <ConsentBanner />
+        <VixanPublicTheme />
       </body>
     </html>
   );

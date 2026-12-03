@@ -1,0 +1,320 @@
+/* QCS Vixan typography and public-page treatment, scoped to the migrated templates. */
+@font-face {
+  font-family: "QCS Vixan Inter Tight";
+  src: url("/qcs-static/r20261128-full/qcs-preview/fonts/inter-tight-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "QCS Vixan Kanit";
+  src: url("/qcs-static/r20261128-full/qcs-preview/fonts/kanit-latin-400.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "QCS Vixan Kanit";
+  src: url("/qcs-static/r20261128-full/qcs-preview/fonts/kanit-latin-500.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "QCS Vixan Kanit";
+  src: url("/qcs-static/r20261128-full/qcs-preview/fonts/kanit-latin-600.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "QCS Vixan Kanit";
+  src: url("/qcs-static/r20261128-full/qcs-preview/fonts/kanit-latin-700.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
+@media screen {
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) {
+    --vixan-ink: #18141c;
+    --vixan-copy: #423943;
+    --vixan-muted: #62525f;
+    --vixan-line: #e8dce3;
+    --vixan-tint: #f8f2f4;
+    --vixan-cta: #ff6b00;
+    --vixan-accent: #a13755;
+    --vixan-link: #94340d;
+    --vixan-heading: "QCS Vixan Inter Tight", system-ui, sans-serif;
+    --vixan-body: "QCS Vixan Kanit", system-ui, sans-serif;
+    --vixan-gutter: max(12px, calc((100% - 1320px) / 2));
+    --vixan-section-space: clamp(2.75rem, 7svh, 5.75rem);
+    --ink: var(--vixan-ink);
+    --ink-body: var(--vixan-copy);
+    --muted: var(--vixan-muted);
+    --line: var(--vixan-line);
+    --panel-soft: var(--vixan-tint);
+    --accent: var(--vixan-link);
+    --accent-dark: #733015;
+    --route-accent: var(--vixan-accent);
+    --purpose-accent: var(--vixan-accent);
+    background: #fff;
+    color: var(--vixan-copy);
+    font-family: var(--vixan-body);
+    font-weight: 400;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(h1, h2, h3, h4, h5, h6) {
+    color: var(--vixan-ink);
+    font-family: var(--vixan-heading);
+    font-weight: 700;
+    letter-spacing: -.025em;
+    text-wrap: pretty;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(button, input, select, textarea, .button, .brochure-download) {
+    font-family: var(--vixan-body);
+  }
+
+  html[data-qcs-vixan-content] body main :is(a, button, input, select, textarea, summary):focus-visible {
+    outline: 2px solid var(--vixan-accent);
+    outline-offset: 3px;
+  }
+
+  html[data-qcs-vixan-content] body main :where([id]) {
+    scroll-margin-block-start: calc(var(--qcs-vixan-header-offset, 76px) + 12px);
+  }
+
+  /* Vixan page intro, carried over from the live Services and Resources titles. */
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .page-hero, .ccna-course-hero, .ccna-lesson-hero, .ccna-foundations-header, .brochure-overview
+  ) {
+    padding-block: var(--vixan-section-space);
+    border: 0;
+    border-block-end: 1px solid var(--vixan-line);
+    border-radius: 0;
+    background: #fff;
+    box-shadow: none;
+    color: var(--vixan-copy);
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.page-hero, .ccna-course-hero, .ccna-lesson-hero) {
+    padding-inline: var(--vixan-gutter);
+  }
+
+  html[data-qcs-vixan-content] body main.fg-course .page-hero.fg-hero {
+    background: #fff;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .page-hero, .ccna-course-hero, .ccna-lesson-hero, .ccna-foundations-header, .brochure-overview, .portal-access-panel
+  ) h1 {
+    max-inline-size: min(26ch, 100%);
+    margin-block: .35em .25em;
+    color: var(--vixan-ink);
+    font-size: clamp(2.25rem, 6.6vw, 6rem);
+    line-height: 1.04;
+    font-weight: 700;
+    letter-spacing: -.042em;
+    overflow-wrap: break-word;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .blog-hero, .advisory-article-hero, .tool-page-hero, .ccna-lesson-hero, .fg-hero
+  ) h1 {
+    max-inline-size: min(26ch, 100%);
+    font-size: clamp(2rem, 5.3vw, 4.75rem);
+    line-height: 1.08;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .page-hero-copy, .ccna-course-copy, .fg-hero-copy, .blog-hero > div:first-child, .advisory-article-hero > div:first-child
+  ) {
+    min-inline-size: 0;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .page-hero-copy, .tool-page-hero, .ccna-course-copy, .ccna-lesson-hero, .ccna-foundations-header, .fg-hero-copy, .brochure-overview
+  ) > p:not(.eyebrow) {
+    max-inline-size: 65ch;
+    font-size: clamp(1rem, 1.5vw, 1.28rem);
+    line-height: 1.55;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .page-hero, .ccna-course-hero, .ccna-lesson-hero, .ccna-foundations-header, .section-heading
+  ) .eyebrow {
+    color: var(--vixan-accent);
+    font-family: var(--vixan-body);
+    font-weight: 600;
+    font-size: .78rem;
+    letter-spacing: .095em;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.article-breadcrumb, .fg-back) {
+    color: var(--vixan-muted);
+    font-family: var(--vixan-body);
+    font-size: .88rem;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .section-heading, .blog-article, .advisory-article-body, .ccna-foundation-unit, .fg-content, .brochure-services
+  ) h2 {
+    font-size: clamp(1.8rem, 3.55vw, 3.5rem);
+    line-height: 1.12;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .page-hero, .section-heading, .ccna-foundations-header, .brochure-overview
+  ) a:not(.button, .brochure-download) {
+    color: var(--vixan-link);
+    text-underline-offset: .2em;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) > .section {
+    padding-block: var(--vixan-section-space);
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+    .blog-hero-media, .advisory-article-media, .blog-card-media, .advisory-card-media,
+    .tool-shell, .service-card, .pillar-card, .faq-card, .advisory-command-card,
+    .advisory-lane-card, .answer-panel, .ccna-quiz, .brochure-service-list article
+  ) {
+    border-color: var(--vixan-line);
+    box-shadow: none;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.answer-panel, .ccna-quiz, .brochure-service-list article) {
+    border-inline-start-color: var(--vixan-accent);
+    background-color: var(--vixan-tint);
+  }
+
+  /* Original Vixan circular action on existing links and main form buttons. */
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.button.primary, .brochure-contact > a) {
+    --qcs-action-circle: clamp(36px, 4.5vw, 56px);
+    position: relative;
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: .5rem;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    min-block-size: max(44px, var(--qcs-action-circle));
+    block-size: auto;
+    padding: .38rem .5rem .38rem calc(var(--qcs-action-circle) * .48);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--vixan-ink);
+    font-weight: 700;
+    line-height: 1.24;
+    white-space: normal;
+    text-align: start;
+    text-decoration: none;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.button.primary, .brochure-contact > a)::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 50% auto auto 0;
+    inline-size: var(--qcs-action-circle);
+    block-size: var(--qcs-action-circle);
+    border-radius: 50%;
+    background: var(--vixan-cta);
+    transform: translateY(-50%);
+    transition: inset-inline-start .6s ease-in-out, inline-size .6s ease-in-out, block-size .6s ease-in-out;
+    pointer-events: none;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.button.primary, .brochure-contact > a):not(:has(> svg, > span[aria-hidden="true"]))::after {
+    content: "";
+    flex: 0 0 1.1rem;
+    block-size: .65rem;
+    background: currentColor;
+    clip-path: polygon(0 44%, 81% 44%, 61% 8%, 68% 0, 100% 50%, 68% 100%, 61% 92%, 81% 56%, 0 56%);
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.button.primary, .brochure-contact > a):is(:hover, :focus-visible):not(:disabled) {
+    background: transparent;
+    box-shadow: none;
+    color: var(--vixan-ink);
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.button.primary, .brochure-contact > a):is(:hover, :focus-visible):not(:disabled)::before {
+    inset-inline-start: calc(100% - 30px);
+    inline-size: 30px;
+    block-size: 30px;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.button.secondary, .brochure-download) {
+    min-block-size: 44px;
+    border-color: var(--vixan-line);
+    background-color: #fff;
+    box-shadow: none;
+    color: var(--vixan-ink);
+    font-weight: 600;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.fg-navigation a, .tool-tabs > button) {
+    min-block-size: 44px;
+    border-color: var(--vixan-line);
+    font-family: var(--vixan-body);
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.fg-navigation a[aria-current="page"], .tool-tabs > button.active) {
+    border-color: var(--vixan-accent);
+    background: var(--vixan-tint);
+    color: var(--vixan-accent);
+    font-weight: 600;
+  }
+
+  html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.fg-content, .ccna-foundations-page) a {
+    text-underline-offset: .2em;
+  }
+
+  html[data-qcs-vixan-content] body main.portal-access-page {
+    background: var(--vixan-tint);
+  }
+
+  html[data-qcs-vixan-content] body main.portal-access-page .portal-access-panel {
+    border-color: var(--vixan-line);
+    background: #fff;
+    box-shadow: none;
+  }
+
+  html[data-qcs-vixan-content] body main.portal-access-page .portal-access-panel h1 {
+    font-size: clamp(1.9rem, 5vw, 3.5rem);
+    letter-spacing: -.035em;
+  }
+
+  html[data-qcs-vixan-content] body main.brochure-shell {
+    inline-size: min(100% - 24px, 1320px);
+  }
+
+  @media (max-width: 767px) {
+    html[data-qcs-vixan-content] body main:not(.qcs-home-main) {
+      --vixan-section-space: clamp(2rem, 6svh, 3rem);
+    }
+    html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(
+      .page-hero, .ccna-course-hero, .ccna-lesson-hero, .ccna-foundations-header
+    ) {
+      min-block-size: 0;
+    }
+    html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.page-hero, .ccna-course-hero, .ccna-lesson-hero) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html[data-qcs-vixan-content] body main:not(.qcs-home-main) :is(.button.primary, .brochure-contact > a)::before {
+      transition: none;
+    }
+  }
+}
