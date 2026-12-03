@@ -1,0 +1,475 @@
+/* Original Service Details, Blog Details, Contact and FAQ layouts applied to existing page zones. */
+@media screen {
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility {
+    --utility-container: 1320px;
+    --utility-top: 219px;
+    --utility-section: 150px;
+    --utility-service-gap: 100px;
+    --utility-reading-gap: 65px;
+    --utility-title: 55px;
+    --utility-contact-title: 100px;
+    --utility-ink: #101010;
+    --utility-text: #454545;
+    --utility-rule: #d9d9d9;
+    color: var(--utility-text);
+    background: #fff;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-utility-hero {
+    box-sizing: border-box;
+    width: min(100%, var(--utility-container));
+    max-width: none;
+    min-height: 0;
+    margin-inline: auto;
+    padding: max(0px, calc(var(--utility-top) - var(--qcs-vixan-header-offset, 0px))) 12px 0;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    color: var(--utility-text);
+    background: #fff;
+    box-shadow: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-utility-hero > :is(.page-hero-copy, .ccna-course-copy),
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-utility-hero > :is(.fg-hero-copy, .ccna-lesson-hero-grid) {
+    width: auto;
+    max-width: none;
+    margin: 0;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-utility-hero .cs_section_title {
+    max-width: 100%;
+    margin: 0;
+    color: var(--utility-ink);
+    font-size: var(--utility-title);
+    font-weight: 900;
+    line-height: 1.1;
+    letter-spacing: normal;
+    overflow-wrap: anywhere;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-utility-hero :is(h1 span, .fg-intro, .ccna-course-lead) {
+    color: inherit;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-utility-hero .cs_section_subtitle {
+    color: var(--utility-ink);
+    font-size: 18px;
+    font-weight: 400;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-utility-hero::before,
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-utility-hero::after {
+    content: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility > .section {
+    box-sizing: border-box;
+    width: min(100%, var(--utility-container));
+    max-width: none;
+    margin-inline: auto;
+    padding: var(--utility-section) 12px 0;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility > .section:last-child {
+    padding-bottom: var(--utility-section);
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .cs_btn.cs_style_1 {
+    isolation: isolate;
+    justify-content: flex-start;
+    width: fit-content;
+    max-width: 100%;
+    min-height: 44px;
+    padding-right: 12px;
+    border-radius: 0;
+    color: var(--utility-ink);
+    background: transparent;
+    box-shadow: none;
+    white-space: normal;
+    text-align: start;
+    text-decoration: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .cs_btn.cs_style_1::before {
+    z-index: -1;
+    pointer-events: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .cs_btn.cs_style_1:not(:has(svg))::after {
+    content: '';
+    flex: 0 0 19px;
+    height: 13px;
+    margin-left: 15px;
+    background: currentColor;
+    clip-path: polygon(0 45%, 78% 45%, 59% 8%, 63% 0%, 100% 50%, 63% 100%, 59% 92%, 78% 55%, 0 55%);
+  }
+
+  /* HeroServiceDetails places the title above a 57% media and 40% copy row. */
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 57fr) minmax(0, 40fr);
+    align-items: start;
+    gap: 0 3%;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-copy {
+    display: contents;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-copy > .eyebrow {
+    grid-area: 1 / 1 / 2 / -1;
+    margin-bottom: 15px;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-copy > .cs_section_title {
+    grid-area: 2 / 1 / 3 / -1;
+    width: min(100%, 70%);
+    margin-bottom: var(--utility-service-gap);
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-copy > :not(h1, .eyebrow) {
+    grid-column: 2;
+    align-self: start;
+    max-width: 100%;
+    margin-bottom: 24px;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-hero > .cs_service_details_img {
+    grid-area: 3 / 1 / span 5 / 2;
+    align-self: start;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    margin: 0;
+    border-radius: 0;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-work-cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 30px 5%;
+    margin-top: min(80px, var(--utility-service-gap));
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-work-cards > .cs_card {
+    min-width: 0;
+    padding: 0 0 30px;
+    border: 0;
+    border-bottom: 1px solid var(--utility-rule);
+    border-radius: 0;
+    color: var(--utility-text);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-work-cards .card-visual {
+    border-radius: 0;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-utility .intelligence-lanes :is(.intelligence-lane, .intelligence-lane-action) {
+    border-color: var(--utility-rule);
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* BlogDetails uses a separate title block and a 65px gap before the reading zone. */
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .qcs-vixan-reading-hero {
+    display: block;
+    margin-bottom: var(--utility-reading-gap);
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .qcs-vixan-reading-hero :is(.fg-intro, p:not(.eyebrow)) {
+    margin-top: 20px;
+    max-width: 70ch;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading :is(.section.prose, .brochure-services, .brochure-evidence, .fg-shell, .ccna-foundations-layout, .ccna-lesson-layout) {
+    box-sizing: border-box;
+    width: min(100%, var(--utility-container));
+    max-width: none;
+    margin-inline: auto;
+    padding-inline: 12px;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading :is(.section.prose, .ccna-foundations-layout, .ccna-lesson-layout) {
+    padding-top: 0;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading :is(.section.prose, .brochure-services, .brochure-evidence) {
+    border-top: 2px solid var(--utility-rule);
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .section.prose > h2 {
+    margin: 40px 0 16px;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .section.prose > :is(p,ul,ol) {
+    max-width: 78ch;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon .cs_accordion_item {
+    margin: 0 0 30px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon .cs_accordion_header {
+    display: flex;
+    justify-content: space-between;
+    padding: 22px 30px 21px;
+    border: 0;
+    border-radius: 0;
+    color: #fff;
+    background: #000;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.5;
+    list-style: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon .cs_accordion_header::-webkit-details-marker {
+    display: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon .cs_accordion_header::after {
+    content: '';
+    flex: 0 0 24px;
+    height: 12px;
+    margin-left: 12px;
+    background: currentColor;
+    clip-path: polygon(0 45%, 78% 45%, 59% 8%, 63% 0%, 100% 50%, 63% 100%, 59% 92%, 78% 55%, 0 55%);
+    transition: transform .5s;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon details[open] .cs_accordion_header::after {
+    transform: rotate(-90deg);
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon .cs_accordion_body {
+    margin: 0;
+    padding: 30px 30px 60px;
+    color: var(--utility-text);
+    background: rgba(241, 241, 241, .3);
+    font-size: 16px;
+  }
+
+  /* Contact keeps the original 40% form and 50% supporting column. */
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact {
+    --utility-top: 150px;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .qcs-vixan-contact-hero :is(.cs_contact_title, .cs_section_title) {
+    font-size: var(--utility-contact-title);
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact :is(.tool-shell, .portal-access-methods) {
+    display: grid;
+    grid-template-columns: minmax(0, 40fr) minmax(0, 50fr);
+    align-items: start;
+    gap: 24px 9%;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    color: var(--utility-text);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-run-section {
+    padding-top: 80px;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-workspace {
+    display: contents;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact :is(.tool-tabs, .assessment-report, .portal-access-divider, .portal-onboarding-link) {
+    grid-column: 1 / -1;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px 32px;
+    padding: 0 0 20px;
+    border: 0;
+    border-bottom: 2px solid var(--utility-rule);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-tabs > button {
+    width: auto;
+    padding-inline: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-tabs > button.active {
+    color: #9e4100;
+    text-decoration: underline;
+    text-underline-offset: .35em;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-workspace > :is(.eyebrow, h2, p, .assessment-form) {
+    grid-column: 1;
+    margin-block: 0;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-workspace > .assessment-result {
+    grid-area: 2 / 2 / 4 / 3;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-workspace > .assessment-method {
+    grid-area: 4 / 2 / 6 / 3;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact :is(.cs_from, .cs_contact_section_2) {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    color: var(--utility-text);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact :is(.qcs-vixan-field, .assessment-form label) {
+    display: grid;
+    align-content: start;
+    gap: 5px;
+    font-size: 16px;
+    text-transform: uppercase;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact :is(.qcs-vixan-input, .assessment-form select) {
+    width: 100%;
+    min-height: 44px;
+    padding: 5px 0;
+    border: 0;
+    border-bottom: 2px solid var(--utility-text);
+    border-radius: 0;
+    color: var(--utility-text);
+    background-color: transparent;
+    font-size: 18px;
+    text-transform: none;
+    box-shadow: none;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact :is(.qcs-vixan-input, .assessment-form select):focus {
+    border-image: linear-gradient(to right, #b42f2f, #141414) 1;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact.portal-access-page {
+    display: block;
+    min-height: 0;
+    padding: 0 0 var(--utility-section);
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .portal-access-methods {
+    margin-top: 80px;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .portal-access-methods > form:first-of-type {
+    grid-area: 1 / 1 / 3 / 2;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .portal-access-methods > .portal-access-divider {
+    grid-area: 1 / 2 / 2 / 3;
+  }
+
+  html[data-qcs-vixan-exact] main.qcs-vixan-contact .portal-access-methods > form:nth-of-type(2) {
+    grid-area: 2 / 2 / 3 / 3;
+  }
+
+  @media (max-width: 1399px) {
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility { --utility-container: 1140px; }
+  }
+  @media (max-width: 1199px) {
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility { --utility-container: 960px; }
+  }
+  @media (max-width: 991px) {
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility {
+      --utility-container: 720px;
+      --utility-top: 120px;
+      --utility-section: 60px;
+      --utility-service-gap: 60px;
+      --utility-reading-gap: 60px;
+      --utility-contact-title: 50px;
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-hero {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-copy > :is(.eyebrow, h1),
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-copy > :not(h1, .eyebrow),
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-hero > .cs_service_details_img {
+      grid-area: auto;
+      width: auto;
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-hero > .cs_service_details_img {
+      order: 1;
+      width: 100%;
+      margin-bottom: 40px;
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-service-copy > :not(h1, .eyebrow) {
+      order: 2;
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .qcs-vixan-work-cards,
+    html[data-qcs-vixan-exact] main.qcs-vixan-contact :is(.tool-shell, .portal-access-methods) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-contact .tool-workspace > :is(.assessment-result, .assessment-method) {
+      grid-area: auto;
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-contact .portal-access-methods {
+      margin-top: 20px;
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-contact .portal-access-methods > form:first-of-type,
+    html[data-qcs-vixan-exact] main.qcs-vixan-contact .portal-access-methods > form:nth-of-type(2),
+    html[data-qcs-vixan-exact] main.qcs-vixan-contact .portal-access-methods > .portal-access-divider {
+      grid-area: auto;
+    }
+  }
+  @media (max-width: 767px) {
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility {
+      --utility-container: 540px;
+      --utility-title: 32px;
+    }
+    html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon .cs_accordion_header {
+      padding-inline: 18px;
+    }
+    html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon .cs_accordion_body {
+      padding: 22px 18px 30px;
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .cs_btn.cs_style_1 {
+      padding-left: 23px;
+    }
+
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .cs_btn.cs_style_1:not(:hover)::before {
+      width: 47px;
+      height: 47px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html[data-qcs-vixan-exact] main.qcs-vixan-reading .cs_accordeon .cs_accordion_header::after,
+    html[data-qcs-vixan-exact] main.qcs-vixan-utility .cs_btn.cs_style_1::before {
+      transition: none;
+    }
+  }
+}

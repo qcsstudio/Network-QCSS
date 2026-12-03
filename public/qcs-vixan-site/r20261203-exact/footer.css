@@ -1,0 +1,159 @@
+/* Vixan FooterOne, with its footer and Bootstrap grid rules scoped to this mount. */
+[data-qcs-vixan-exact-footer] {
+  --accent-color: #ff6b00;
+  background: #101010;
+  color: #c1c1c1;
+  font: 400 18px/1.6 var(--body-font-family, Kanit, sans-serif);
+}
+
+@media screen {
+  [data-qcs-vixan-exact-footer-previous][hidden] { display: none !important; }
+}
+@media print {
+  [data-qcs-vixan-exact-footer] { display: none !important; }
+  [data-qcs-vixan-exact-footer-previous][hidden] { display: block !important; }
+}
+[data-qcs-vixan-exact-footer] :where(*, *::before, *::after) { box-sizing: border-box; }
+[data-qcs-vixan-exact-footer] :is(a, button) { color: inherit; font: inherit; }
+[data-qcs-vixan-exact-footer] a { text-decoration: none; }
+[data-qcs-vixan-exact-footer] a:hover { color: var(--accent-color); }
+[data-qcs-vixan-exact-footer] :is(a, button):focus-visible { outline: 2px solid var(--accent-color); outline-offset: 3px; }
+[data-qcs-vixan-exact-footer] :is(ul, ol) { list-style: none; }
+[data-qcs-vixan-exact-footer] .cs_primary_font { font-family: var(--heading-font-family, 'Inter Tight', sans-serif); }
+[data-qcs-vixan-exact-footer] .cs_height_150 { height: 150px; }
+[data-qcs-vixan-exact-footer] .cs_height_90 { height: 90px; }
+[data-qcs-vixan-exact-footer] .cs_height_60 { height: 60px; }
+
+[data-qcs-vixan-exact-footer] .container {
+  width: 100%;
+  padding-inline: 12px;
+  margin-inline: auto;
+}
+[data-qcs-vixan-exact-footer] .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  margin-inline: -12px;
+}
+[data-qcs-vixan-exact-footer] .row > div { width: 100%; padding-inline: 12px; }
+[data-qcs-vixan-exact-footer] .cs_footer_info img {
+  display: block;
+  width: min(100%, 280px);
+  height: auto;
+  margin-bottom: 20px;
+}
+[data-qcs-vixan-exact-footer] .cs_footer_info p { margin: 0 0 50px; }
+[data-qcs-vixan-exact-footer] .cs_footer_info a {
+  display: inline-block;
+  color: #fff;
+  font-size: 55px;
+  font-weight: 900;
+  line-height: 1.2;
+}
+[data-qcs-vixan-exact-footer] .cs_footer_info a:hover { color: var(--accent-color); }
+[data-qcs-vixan-exact-footer] .cs_footer_info .qcs-vixan-exact-footer-brand { max-width: 100%; }
+
+[data-qcs-vixan-exact-footer] .cs_footer_social {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 15px 30px;
+  color: #fff;
+}
+[data-qcs-vixan-exact-footer] .cs_footer_social a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 70px;
+  padding: 10px 15px;
+  border: 1px solid #454545;
+}
+[data-qcs-vixan-exact-footer] .cs_footer_social a:hover { border-color: var(--accent-color); }
+[data-qcs-vixan-exact-footer] .cs_footer_contact_list {
+  display: flex;
+  flex-wrap: wrap;
+  margin: -10px -20px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1.6;
+}
+[data-qcs-vixan-exact-footer] .cs_footer_contact_list li {
+  position: relative;
+  max-width: 200px;
+  margin: 10px 20px;
+  padding-inline-start: 30px;
+}
+[data-qcs-vixan-exact-footer] .cs_footer_contact_list i {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 4px;
+  display: flex;
+  color: #fff;
+}
+[data-qcs-vixan-exact-footer] .cs_footer_contact_list svg { width: 18px; height: 18px; fill: currentColor; }
+
+[data-qcs-vixan-exact-footer] .cs_footer_nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin: 0;
+  padding: 0 0 40px;
+  color: #fff;
+  font-size: 16px;
+  line-height: 1.6;
+  text-transform: uppercase;
+}
+[data-qcs-vixan-exact-footer] .cs_footer_nav > li { margin: 5px 25px; }
+[data-qcs-vixan-exact-footer] .cs_copyright { padding: 35px 0; border-top: 1px solid #454545; font-size: 18px; }
+[data-qcs-vixan-exact-footer] .qcs-vixan-exact-legal {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px 24px;
+  text-align: center;
+}
+[data-qcs-vixan-exact-footer] .qcs-vixan-exact-legal button {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+[data-qcs-vixan-exact-footer] .qcs-vixan-exact-legal :is(a, button) { text-decoration: underline; text-underline-offset: .2em; }
+[data-qcs-vixan-exact-footer] .qcs-vixan-exact-legal button:hover { color: var(--accent-color); }
+
+[data-qcs-vixan-exact-footer] .qcs-vixan-exact-directory {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px 30px;
+  margin-block: 0 40px;
+  padding-block-start: 24px;
+  border-top: 1px solid #454545;
+}
+[data-qcs-vixan-exact-footer] .qcs-vixan-exact-directory h2 { margin: 0 0 12px; color: #fff; font-size: 18px; }
+[data-qcs-vixan-exact-footer] .qcs-vixan-exact-directory ul { margin: 0; padding: 0; font-size: 16px; }
+[data-qcs-vixan-exact-footer] .qcs-vixan-exact-directory li + li { margin-block-start: 5px; }
+
+@media (min-width: 576px) { [data-qcs-vixan-exact-footer] .container { max-width: 540px; } }
+@media (min-width: 768px) { [data-qcs-vixan-exact-footer] .container { max-width: 720px; } }
+@media (min-width: 992px) {
+  [data-qcs-vixan-exact-footer] .container { max-width: 960px; }
+  [data-qcs-vixan-exact-footer] .row > .col-lg-5 { width: 41.666667%; }
+  [data-qcs-vixan-exact-footer] .row > .col-lg-6 { width: 50%; }
+  [data-qcs-vixan-exact-footer] .offset-lg-1 { margin-inline-start: 8.333333%; }
+}
+@media (min-width: 1200px) { [data-qcs-vixan-exact-footer] .container { max-width: 1140px; } }
+@media (min-width: 1400px) { [data-qcs-vixan-exact-footer] .container { max-width: 1320px; } }
+
+@media (max-width: 991px) {
+  [data-qcs-vixan-exact-footer] .cs_height_lg_60 { height: 60px; }
+  [data-qcs-vixan-exact-footer] .cs_height_lg_30 { height: 30px; }
+  [data-qcs-vixan-exact-footer] .cs_footer_info :is(p, a:not(.qcs-vixan-exact-footer-brand)) { margin-bottom: 25px; }
+  [data-qcs-vixan-exact-footer] .cs_footer_info a { font-size: 32px; }
+  [data-qcs-vixan-exact-footer] .cs_footer_social { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 575px) {
+  [data-qcs-vixan-exact-footer] .qcs-vixan-exact-directory { grid-template-columns: minmax(0, 1fr); }
+  [data-qcs-vixan-exact-footer] .cs_footer_contact_list { margin-inline: 0; }
+  [data-qcs-vixan-exact-footer] .cs_footer_nav > li { margin-inline: 16px; }
+}

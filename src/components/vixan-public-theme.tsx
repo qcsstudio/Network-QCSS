@@ -3,7 +3,7 @@
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 
-const prefix = "/qcs-vixan-site/r20261203/";
+const prefix = "/qcs-vixan-site/r20261203-exact/";
 const sections = /^\/(?:about|blog|contact|courses|diagnose|institute|intelligence|network-tools|portfolio|resources|security-advisories|services|solutions|tools)(?:\/|$)/;
 
 function isPublicPage(pathname: string) {
@@ -43,7 +43,7 @@ export function VixanPublicTheme() {
       return;
     }
     const query = new URLSearchParams(window.location.search);
-    if (["draft", "preview", "_rsc"].some(key => query.has(key))) {
+    if (["draft", "preview", "_rsc", "token", "signature"].some(key => query.has(key))) {
       notifyTheme();
       return;
     }
