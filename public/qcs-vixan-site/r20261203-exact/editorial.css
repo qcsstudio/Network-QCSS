@@ -1,4 +1,130 @@
 @media screen {
+  html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] {
+    --qcs-archive-width: 1320px;
+    --qcs-archive-space: 100px;
+  }
+
+  html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] > :is(
+    [data-qcs-editorial="archive-hero"], .section
+  ) {
+    width: 100%;
+    max-width: var(--qcs-archive-width);
+    min-width: 0;
+    margin-inline: auto;
+    padding-inline: 12px;
+    box-sizing: border-box;
+  }
+
+  html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] > [data-qcs-editorial="archive-hero"] {
+    min-height: 0;
+    padding-block: max(32px, calc(219px - var(--qcs-vixan-header-offset, 0px))) var(--qcs-archive-space);
+    border: 0;
+    background: #fff;
+  }
+
+  html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] .advisory-desk-hero h1 {
+    max-width: none;
+    margin-block: 0 20px;
+    font: 900 55px/1.18 var(--heading-font-family);
+    letter-spacing: normal;
+  }
+
+  html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] .advisory-live-panel {
+    min-width: 0;
+    border: 0;
+    border-radius: 0;
+    background: #f4f4f4;
+    box-shadow: none;
+    color: #101010;
+    text-align: start;
+  }
+
+  [data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-live-panel :is(strong, small, span) {
+    color: inherit;
+  }
+
+  [data-qcs-vixan-exact] main[data-qcs-editorial="archive"] :is(.advisory-desk-metrics > article, .advisory-desk-controls) {
+    min-width: 0;
+    border-color: #dedede;
+    border-radius: 0;
+    background: #fff;
+    box-shadow: none;
+  }
+
+  [data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-desk-controls {
+    position: static;
+  }
+
+  [data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-desk-controls :is(input, select, label) {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  html[data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-command-list.view-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    gap: 45px 24px;
+  }
+
+  html[data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-command-card {
+    min-width: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow-wrap: anywhere;
+  }
+
+  html[data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-command-list.view-grid .advisory-command-body {
+    margin: 0;
+    padding: 30px 0 0;
+  }
+
+  html[data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-command-list.view-list .advisory-command-body {
+    margin: 0;
+  }
+
+  [data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-command-body h2 > a:is(:hover, :focus-visible) {
+    color: #aa4100;
+  }
+
+  [data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-pagination {
+    margin-block: var(--qcs-archive-space) 0;
+  }
+
+  @media (min-width: 768px) {
+    [data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .view-grid > .advisory-command-card:nth-child(3n + 2) {
+      margin-block-start: 48px;
+    }
+  }
+
+  @media (width < 1400px) {
+    html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] { --qcs-archive-width: 1140px; }
+  }
+
+  @media (width < 1200px) {
+    html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] { --qcs-archive-width: 960px; }
+  }
+
+  @media (width < 992px) {
+    html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] {
+      --qcs-archive-width: 720px;
+      --qcs-archive-space: 60px;
+    }
+    html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] > [data-qcs-editorial="archive-hero"] {
+      padding-block-start: max(32px, calc(120px - var(--qcs-vixan-header-offset, 0px)));
+    }
+  }
+
+  @media (width < 768px) {
+    html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] { --qcs-archive-width: 540px; }
+    html[data-qcs-vixan-exact] body main[data-qcs-editorial="archive"] .advisory-desk-hero h1 { font-size: 32px; }
+    html[data-qcs-vixan-exact] main[data-qcs-editorial="archive"] .advisory-command-list.view-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   [data-qcs-vixan-exact] [data-qcs-editorial]:is([data-qcs-editorial="blog"], [data-qcs-editorial="portfolio"]) {
     --qcs-editorial-width: 1320px;
     --qcs-editorial-gutter: 12px;

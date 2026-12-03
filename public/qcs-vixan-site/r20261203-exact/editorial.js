@@ -33,13 +33,7 @@ function caseNavigation(index) {
 }
 
 export function mountVixanEditorial(main, path) {
-  const route = /^\/(?:resources|security-advisories|blog)\/([a-z0-9][a-z0-9-]*)\/?$/.exec(path);
-  if (!main || !route) return;
-
-  const article = main.querySelector(':scope > article');
-  const hero = article?.querySelector(':scope > .blog-hero, :scope > .advisory-article-hero, :scope > header');
-  const title = hero?.querySelector('h1');
-  if (!article || !hero || !title) return;
+  if (!main) return;
 
   const changes = [];
   function decorate(element, role, ...classes) {
@@ -56,6 +50,39 @@ export function mountVixanEditorial(main, path) {
       element.classList.remove(...added);
     });
   }
+
+  const restoreLayout = () => {
+    for (const restore of changes.reverse()) restore();
+  };
+
+  if (path === '/security-advisories') {
+    const hero = main.querySelector(':scope > .advisory-desk-hero');
+    const title = hero?.querySelector('h1');
+    if (!title) return;
+    decorate(main, 'archive');
+    decorate(hero, 'archive-hero', 'cs_section_heading', 'cs_style_1', 'cs_type_1');
+    decorate(title.parentElement, null, 'cs_section_heading_text');
+    decorate(title, null, 'cs_section_title', 'anim_heading_title');
+    decorate(hero.querySelector('aside'), null, 'cs_section_heading_right');
+    for (const heading of main.querySelectorAll(':scope > .section > .section-heading')) {
+      decorate(heading, null, 'cs_section_heading', 'cs_style_1');
+      decorate(heading.querySelector('h2'), null, 'anim_heading_title');
+    }
+    for (const card of main.querySelectorAll('.advisory-command-card')) {
+      decorate(card, null, 'cs_blog', 'cs_style_1', 'anim_div_ShowDowns');
+      decorate(card.querySelector('.advisory-command-body'), null, 'cs_blog_info');
+      decorate(card.querySelector('h2'), null, 'cs_blog_title');
+      decorate(card.querySelector('.advisory-command-kicker ~ p:not(.eyebrow)'), null, 'cs_blog_subtitle');
+    }
+    return restoreLayout;
+  }
+
+  const route = /^\/(?:resources|security-advisories|blog)\/([a-z0-9][a-z0-9-]*)\/?$/.exec(path);
+  if (!route) return;
+  const article = main.querySelector(':scope > article');
+  const hero = article?.querySelector(':scope > .blog-hero, :scope > .advisory-article-hero, :scope > header');
+  const title = hero?.querySelector('h1');
+  if (!article || !hero || !title) return;
 
   const caseIndex = caseStudies.indexOf(route[1]);
   const portfolio = caseIndex >= 0;
@@ -121,7 +148,5 @@ export function mountVixanEditorial(main, path) {
     changes.push(() => navigation.remove());
   }
 
-  return () => {
-    for (const restore of changes.reverse()) restore();
-  };
+  return restoreLayout;
 }

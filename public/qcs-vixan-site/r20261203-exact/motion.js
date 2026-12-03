@@ -1,4 +1,4 @@
-const motionPreference = '(prefers-reduced-motion: no-preference) and screen';
+const motionPreference = 'screen and (prefers-reduced-motion: no-preference)';
 let vendor;
 
 function loadVendor() {
