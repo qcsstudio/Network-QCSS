@@ -1,9 +1,6 @@
 name: QCS CCNA weekday edition
 
 on:
-  schedule:
-    - cron: "50 2 * * 1-5"
-    - cron: "20 3 * * 1-5"
   workflow_dispatch:
 
 permissions:

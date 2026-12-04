@@ -1,8 +1,6 @@
 name: QCS editorial automation
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
