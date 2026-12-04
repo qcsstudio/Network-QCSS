@@ -3,16 +3,13 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { evaluateEditorialReadiness } from "../src/lib/editorial-publication-policy.ts";
 
-test("production cadence separates ingestion, drafting, and social delivery", async () => {
+test("production scheduling is paused and editorial stages remain available to manual dispatch", async () => {
   const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
   const workflow = await readFile(new URL("../.github/workflows/editorial-automation.yml", import.meta.url), "utf8");
-  const schedules = new Map(vercel.crons.map((cron) => [cron.path, cron.schedule]));
 
-  assert.equal(schedules.get("/api/cron/advisory-discovery"), "17 3 * * *");
-  assert.equal(schedules.get("/api/cron/content-editorial"), "47 3 * * *");
-  assert.equal(schedules.has("/api/cron/social-publisher"), false);
-  assert.equal(schedules.get("/api/admin/content-radar"), "0 4 * * 1,4");
-  assert.match(workflow, /cron: "\*\/5 \* \* \* \*"/);
+  assert.deepEqual(vercel.crons, []);
+  assert.doesNotMatch(workflow, /^  schedule:/m);
+  assert.match(workflow, /^  workflow_dispatch:/m);
   assert.match(workflow, /id-token: write/);
   assert.match(workflow, /scan-advisories:/);
   assert.match(workflow, /publish-social:/);

@@ -130,6 +130,11 @@
     "src/lib/qcs-publication/runtime-inventory.json": "c4733309b9198cba5885109ed03fd90b5344894ce1aa266c1644706fbc774c7a",
     "src/lib/qcs-publication/scoped-publication.ts": "6b96ff71895748d6e1da9eb0bcb3b9520de9c0bb8e55fde48d1672e1c16384ff",
     "src/lib/resource-artwork.tsx": "38007d71d3f61c51869f6774c0bd350f66c79c86f036fcd782fa1ce1155e096f",
-    "src/proxy.ts": "b755b05f680554233d50b2c5ec0b764f3f05695b9a8e3273d3a0d7e3bd7e4aac"
+    "src/proxy.ts": "b755b05f680554233d50b2c5ec0b764f3f05695b9a8e3273d3a0d7e3bd7e4aac",
+    "tests/editorial-automation.test.mjs": "e244e307864ace9a1ddac3264ba198d832a0f968ee2d67575f0978d8e0ce868d",
+    ".github/workflows/advisory-reviewed-publisher.yml": "4ec96ae763c96c09998808b24dc11d43d2f8a3343dbcd70d729002a48e947959",
+    ".github/workflows/ccna-daily.yml": "7c04bd7992eba7561a39575bcd0b11ed16ddc43f925f3b5d35a14dfcdb2c0206",
+    ".github/workflows/editorial-automation.yml": "66c61f79b0a3417de6ea40a63685cab6439d77809cd26c89810055941c7cf5b8",
+    ".github/workflows/verifygrid-operations.yml": "05990cf806fcd10e056166e1a24cfdf42ec393eaaaa625e7ba80d67e05c0372b"
   }
 }
