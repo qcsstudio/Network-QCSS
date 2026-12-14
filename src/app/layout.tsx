@@ -5,7 +5,7 @@ import { ExperienceLayer } from "@/components/experience-layer";
 import { MarketingScripts } from "@/components/marketing-scripts";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
-import { PublicSiteChrome } from "@/components/site-chrome";
+import { OutsideTopologyStudio, PublicSiteChrome } from "@/components/site-chrome";
 import { VixanPublicTheme } from "@/components/vixan-public-theme";
 import { StructuredData } from "@/components/structured-data";
 import { siteConfig } from "@/lib/content";
@@ -107,15 +107,19 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
             }
           ]}
         />
-        <MarketingScripts />
-        <SiteHeader />
-        <ExperienceLayer />
+        <OutsideTopologyStudio>
+          <MarketingScripts />
+          <SiteHeader />
+          <ExperienceLayer />
+        </OutsideTopologyStudio>
         <div id="main-content" tabIndex={-1}>
           {children}
         </div>
-        <PublicSiteChrome><SiteFooter /></PublicSiteChrome>
-        <ConsentBanner />
-        <VixanPublicTheme />
+        <OutsideTopologyStudio>
+          <PublicSiteChrome><SiteFooter /></PublicSiteChrome>
+          <ConsentBanner />
+          <VixanPublicTheme />
+        </OutsideTopologyStudio>
       </body>
     </html>
   );

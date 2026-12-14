@@ -1,0 +1,233 @@
+import ipaddr from "ipaddr.js";
+import { normalizePort, type DeviceInterface } from "./model";
+import type { Capture, CaptureReport } from "./parse";
+
+export const deviceId = /^[a-z0-9_][\w.:-]{0,127}$/i;
+export const interfaceId = /^[\w][\w./:+-]{0,79}$/;
+export const promptPattern = /^(?:(?:[\w.-]+@)|(?:RP\/[\w/]+:))?([\w.:-]+)(?:\([^)]*\))?\s*[#>]\s*/;
+export const hostnamePattern = /^(?:(?:set\s+)?(?:system\s+)?host-?name|system name|sysname)\s*(?::|\s)\s*"?([\w.:-]+)"?;?$/i;
+export const validIp = (value: string) => value.length <= 64 &&
+  (ipaddr.IPv4.isValidFourPartDecimal(value) || ipaddr.IPv6.isValid(value));
+export const clean = (value: string, length = 128) =>
+  value.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, "").trim().slice(0, length);
+
+export function macAddress(value: string) {
+  const hex = value.replace(/[-.:]/g, "").toLowerCase();
+  return /^[\da-f]{12}$/.test(hex) && hex !== "000000000000" && !(parseInt(hex[1], 16) & 1)
+    ? hex.match(/../g)!.join(":") : "";
+}
+
+export function detectVendor(value: string) {
+  if (/\b(?:forti(?:gate|switch|net|os)|FGT[-\d])/i.test(value)) return "Fortinet";
+  if (/\b(?:aruba|aos-cx|procurve)\b/i.test(value)) return "Aruba";
+  if (/\b(?:palo alto|pan-os|PA-\d)/i.test(value)) return "Palo Alto";
+  if (/\b(?:juniper|junos|(?:ex|qfx|srx)\d{3,})/i.test(value)) return "Juniper";
+  if (/\b(?:arista|DCS-\d)/i.test(value)) return "Arista";
+  if (/\b(?:cisco|catalyst|NX-OS|IOS[- ]XE|WS-C|C9\d{3}|ISR\d)/i.test(value)) return "Cisco";
+  return "";
+}
+
+export function warn(report: CaptureReport, message: string) {
+  if (report.warnings.length < 12 && !report.warnings.includes(message)) report.warnings.push(message);
+}
+
+export function reference(report: CaptureReport, line: number) {
+  return clean(report.name.split(/[\\/]/).at(-1) || "Capture", 220) + ":" + line;
+}
+
+type Learned = { mac: string; port: string; vlan: string; line: number };
+type Address = { mac: string; ip: string; line: number };
+export type Inventory = {
+  name: string; site: string; vendor: string; report: CaptureReport;
+  model?: string; serial?: string; chassis?: string; ip?: string;
+  ports: Map<string, DeviceInterface>;
+  arp: Address[]; learned: Learned[];
+  ha?: { group?: string; id?: string; mode?: string; ports: string[]; line: number };
+};
+
+/** Read only inventory fields. Ignore banners, secrets and remote neighbor text. */
+export function readInventory(input: Capture, report: CaptureReport, lines: string[], hosts: boolean) {
+  const inventories = new Map<string, Inventory>();
+  const fallback = /^([\w.-]+)\.(?:log|txt)$/i.exec(input.name)?.[1];
+  let source = input.hostname?.trim() || "";
+  let vendor = clean(input.vendor ?? "");
+  if (/^auto(?:matic)?$/i.test(vendor)) vendor = "";
+  let command = "", section = "", iface = "", table = "";
+  function local() {
+    const name = source || fallback;
+    if (!name || !deviceId.test(name)) {
+      warn(report, "Missing local hostname. Include the device prompt or supply a hostname.");
+      return;
+    }
+    if (!source) warn(report, "Used the file name as the local hostname. Check the device name.");
+    const key = name.toLowerCase();
+    let item = inventories.get(key);
+    if (!item) {
+      item = { name, site: clean(input.site ?? ""), vendor, report, ports: new Map(), arp: [], learned: [] };
+      inventories.set(key, item);
+    }
+    item.vendor ||= vendor;
+    return item;
+  }
+  function updatePort(name: string, fields: Partial<DeviceInterface> = {}) {
+    const normalized = normalizePort(name);
+    if (!interfaceId.test(normalized)) return;
+    const item = local();
+    if (!item) return;
+    const key = normalized.toLowerCase();
+    if (!item.ports.has(key) && item.ports.size >= 512) {
+      warn(report, "Only the first 512 interfaces per device are included.");
+      return;
+    }
+    const entry = item.ports.get(key) ?? { name: normalized };
+    if (fields.ip && entry.ip && entry.ip !== fields.ip) {
+      warn(report, "Multiple addresses on one interface. Review the first address shown.");
+      delete fields.ip;
+    }
+    item.ports.set(key, { ...entry, ...fields });
+  }
+
+  // Status output can place the hostname below the version or serial number.
+  if (!source) {
+    const first = lines.find(l => l.length < 256 && (promptPattern.test(l.trim()) ||
+      (hostnamePattern.test(l.trim()) && !/^(?:system name|sysname)/i.test(l.trim()))))?.trim();
+    if (first) source = promptPattern.exec(first)?.[1] ?? hostnamePattern.exec(first)?.[1] ?? "";
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].length > 1024) continue;
+    const value = lines[i].trim();
+    if (!value) continue;
+    const prompt = promptPattern.exec(value);
+    if (prompt || /^(?:show|sh|get|diagnose)\s+/i.test(value)) {
+      if (prompt && source !== prompt[1]) vendor = input.vendor || "";
+      source = prompt?.[1] ?? source;
+      command = value.slice(prompt?.[0].length ?? 0);
+      iface = table = section = "";
+      continue;
+    }
+    if (/\b(?:lldp|cdp)\b/i.test(command)) continue;
+    if (/^(?:device[- ]?id\s*:|local (?:intf|interface|port(?: id)?)\s*:|lldp neighbor information|chassis id\s*:)/i.test(value)) {
+      command = "lldp";
+      continue;
+    }
+    const host = hostnamePattern.exec(value)?.[1];
+    if (host) {
+      source = host;
+      local();
+      continue;
+    }
+    const config = /^config system (interface|ha|global)$/i.exec(value);
+    if (config) {
+      section = config[1].toLowerCase();
+      vendor ||= "Fortinet";
+      iface = "";
+      continue;
+    }
+    if (/^(?:end|next|!)$/i.test(value)) {
+      iface = "";
+      if (value !== "next") section = "";
+      continue;
+    }
+    if (section === "ha") {
+      const setting = /^set (mode|group-name|group-id|hbdev)\s+(.+)$/i.exec(value);
+      if (!setting) continue;
+      const item = local();
+      if (!item) continue;
+      const ha = item.ha ??= { ports: [], line: i + 1 };
+      const field = setting[1], val = setting[2].replaceAll('"', "");
+      if (field === "group-name") ha.group = clean(val);
+      if (field === "group-id" && /^\d+$/.test(val)) ha.id = val;
+      if (field === "mode") ha.mode = val;
+      if (field === "hbdev") {
+        ha.ports = val.split(/\s+/).filter(p => !/^\d+$/.test(p) && interfaceId.test(p));
+        ha.line = i + 1;
+      }
+      continue;
+    }
+    if (hosts && /(?:vlan.*mac address.*(?:port|interface)|^mac address table)/i.test(value)) table = "mac";
+    if (hosts && /(?:protocol.*address.*hardware|ip address.*mac address)/i.test(value)) table = "arp";
+    if (hosts && (table === "mac" || /\bmac[- ]address/i.test(command))) {
+      const mac = /^[*+ ]*(\d{1,4})\s+([\da-f.:-]{12,17})\s+(?:dynamic|dynamic-learned|learn)\s+([\w./:-]+)$/i.exec(value);
+      if (mac && macAddress(mac[2]) && interfaceId.test(mac[3])) {
+        local()?.learned.push({ mac: macAddress(mac[2]), port: normalizePort(mac[3]), vlan: mac[1], line: i + 1 });
+        continue;
+      }
+    }
+    if (hosts && (table === "arp" || /\barp\b/i.test(command))) {
+      const arp = /^(?:Internet\s+)?([\d.]+)\s+(?:(?:\d+|-)\s+)?([\da-f.:-]{12,17})\s+/i.exec(value);
+      if (arp && validIp(arp[1]) && macAddress(arp[2])) {
+        local()?.arp.push({ ip: arp[1], mac: macAddress(arp[2]), line: i + 1 });
+        continue;
+      }
+    }
+    const port = /^interface\s+([\w./:-]+)(?:\s+is\s+(up|down|administratively down))?(?:,.*)?$/i.exec(value)
+      ?? (section === "interface" ? /^edit\s+"?([\w./:-]+)"?$/i.exec(value) : null);
+    if (port) {
+      iface = port[1];
+      if (iface === "range") { iface = ""; continue; }
+      updatePort(iface, port[2] ? { status: port[2] } : {});
+      continue;
+    }
+    if (iface) {
+      const ip = /^(?:ip address|set ip|ipv6 address)\s+([\da-f:.]+)/i.exec(value)?.[1];
+      const desc = /^(?:description|set (?:description|alias))\s+"?(.+?)"?$/i.exec(value)?.[1];
+      const vlan = /^(?:switchport access vlan|set vlanid|vlan access)\s+(\d+)$/i.exec(value)?.[1];
+      const status = /^(?:set status )?(up|down|shutdown|no shutdown)$/i.exec(value)?.[1];
+      const hw = /^(?:Hardware is [^,]+, address is|mac address\s*:|set macaddr)\s*([\da-f.:-]+)/i.exec(value)?.[1];
+      if (hw && macAddress(hw)) updatePort(iface, { mac: macAddress(hw) });
+      if (ip && validIp(ip)) updatePort(iface, { ip });
+      if (desc && !/password|secret|token|key\s*[:=]/i.test(desc)) updatePort(iface, { description: clean(desc, 256) });
+      if (vlan) updatePort(iface, { vlan });
+      if (status) updatePort(iface, { status });
+      if (/^switchport mode trunk$/i.test(value)) updatePort(iface, { vlan: "trunk" });
+    }
+    const terse = /^([\w./:-]+)\s+(up|down)\s+(up|down)(?:\s+inet6?\s+([\da-f:.]+))?/i.exec(value);
+    const brief = /^([\w./:-]+)\s+([\da-f:.]+|unassigned)\s+(?:yes|no)\s+\S+\s+(up|down|administratively down)\s+(?:up|down)/i.exec(value);
+    const status = /^([\w./:-]+\d)\s+.*?\b(connected|notconnect|disabled|err-disabled)\s+(\d+|trunk|routed)\b/i.exec(value);
+    if (terse && /\d/.test(terse[1])) updatePort(terse[1], { status: terse[3], ...(terse[4] && validIp(terse[4]) && { ip: terse[4] }) });
+    if (brief) updatePort(brief[1], { status: brief[3], ...(validIp(brief[2]) && { ip: brief[2] }) });
+    if (status) updatePort(status[1], { status: status[2], vlan: status[3] });
+    const xr = /^([\w./:-]+\d)\s+([\da-f:.]+|unassigned)\s+(up|down|admin-down)\s+(up|down)(?:\s|$)/i.exec(value);
+    if (xr) updatePort(xr[1], { status: xr[3], ...(validIp(xr[2]) && { ip: xr[2] }) });
+    const forti = /^name:\s*(\S+).*?\bip:\s*([\d.]+).*\bstatus:\s*(up|down)\b/i.exec(value);
+    if (forti && validIp(forti[2])) {
+      vendor ||= "Fortinet";
+      updatePort(forti[1], { status: forti[3], ...(forti[2] !== "0.0.0.0" && { ip: forti[2] }) });
+    }
+    const hardware = /^(ethernet\d+\/\d+)\s+\d+\s+(\S{1,64})\s+([\da-f:.-]{12,17})\b/i.exec(value);
+    if (hardware && macAddress(hardware[3])) {
+      vendor ||= "Palo Alto";
+      updatePort(hardware[1], { mac: macAddress(hardware[3]), status: hardware[2] });
+    }
+    const aruba = /^(\d+\/\d+\/\d+)\s+(\d+|--)\s+(access|trunk|routed)\s+\S+\s+(?:yes|no)\s+(up|down)\b/i.exec(value);
+    if (aruba) {
+      vendor ||= "Aruba";
+      updatePort(aruba[1], { vlan: aruba[3] === "access" ? aruba[2] : aruba[3], status: aruba[4] });
+    }
+    const pan = /^set network interface ethernet ([\w./-]+) layer3 ip ([\d.:a-f]+)/i.exec(value);
+    if (pan && validIp(pan[2])) { vendor ||= "Palo Alto"; updatePort(pan[1], { ip: pan[2] }); }
+    const junos = /^set interfaces ([\w./-]+) unit (\d+) family inet6? address ([\d.:a-f]+)/i.exec(value);
+    if (junos && validIp(junos[3])) { vendor ||= "Juniper"; updatePort(junos[1] + "." + junos[2], { ip: junos[3] }); }
+
+    const model = /^(?:model(?: number| name)?|product name|platform name|chassis model)\s*:\s*([\w .()/+-]{1,128})$/i.exec(value)?.[1]
+      ?? /^(?:Version:\s*)?(Forti(?:Gate|Switch)-[\w-]+)\s+v\d/i.exec(value)?.[1]
+      ?? /^Arista\s+([\w.-]+)/i.exec(value)?.[1]
+      ?? /^cisco\s+([\w.-]+)\s+\(.+\)\s+processor/i.exec(value)?.[1];
+    const serial = /^(?:(?:system |chassis )?serial(?:[- ]number)?\s*:\s*|processor board id\s+)([\w.-]{3,128})$/i.exec(value)?.[1];
+    const chassis = /^(?:base ethernet mac address|base mac address|system mac address|chassis mac address)\s*:\s*(\S+)/i.exec(value)?.[1];
+    const ip = /^(?:ip-address|management ip(?: address)?)\s*:\s*([\da-f:.]+)$/i.exec(value)?.[1];
+    if (model || /^(?:Cisco IOS|Aruba|AOS-CX|Junos:|Juniper|PAN-OS|Arista|FortiGate)/i.test(value)) {
+      vendor ||= detectVendor(value);
+      if (vendor) local();
+    }
+    if (model || serial || chassis || ip) {
+      const item = local();
+      if (!item) continue;
+      if (model) item.model = clean(model);
+      if (serial) item.serial = serial;
+      if (chassis && macAddress(chassis)) item.chassis = macAddress(chassis);
+      if (ip && validIp(ip)) item.ip = ip;
+    }
+  }
+  return [...inventories.values()];
+}

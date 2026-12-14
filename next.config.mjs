@@ -141,7 +141,7 @@ const nextConfig = {
           { key: "Cache-Control", value: "private, no-store" }
         ]
       },
-      ...["/network-tools/network-configuration-explainer", "/network-tools/toolkit"].map(source => ({
+      ...["/network-tools/network-configuration-explainer", "/network-tools/toolkit", "/network-tools/network-topology-mapper"].map(source => ({
         source,
         headers: [
           { key: "Content-Security-Policy", value: ["default-src 'self'", "base-uri 'self'", "object-src 'none'", "frame-ancestors 'self'", "form-action 'none'", `script-src 'self' 'unsafe-inline'${isProduction ? "" : " 'unsafe-eval'"}`, "style-src 'self' 'unsafe-inline'", "font-src 'self' data:", "img-src 'self' data: blob:", `connect-src 'self'${isProduction ? "" : " ws: http://localhost:* http://127.0.0.1:*"}`, "worker-src 'self'", "frame-src 'none'"].join("; ") },

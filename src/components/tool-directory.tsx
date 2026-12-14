@@ -36,11 +36,14 @@ export function ToolDirectory({ tools }: { tools: DirectoryTool[] }) {
       <div className="directory-summary"><p role="status">{visible.length} of {tools.length} tools</p>{(query || category) && <button type="button" onClick={reset}>Clear filters <X size={14} aria-hidden="true" /></button>}</div>
       <div id="directory-results" className={`directory-results is-${view}`}>
         {visible.map((tool) => {
-          const Icon = categoryIcon(tool.category);
-          return <Link className="directory-tool" key={tool.slug} href={`/network-tools/${tool.slug}`}>
+          // Start the mapper in a fresh document without previously loaded marketing scripts.
+          const mapper = tool.slug === "network-topology-mapper";
+          const Icon = mapper ? Network : categoryIcon(tool.category);
+          const ToolLink = mapper ? "a" : Link;
+          return <ToolLink className="directory-tool" key={tool.slug} href={`/network-tools/${tool.slug}`}>
             <div className="directory-tool-heading"><span className="directory-tool-icon"><Icon size={22} aria-hidden="true" /></span><span className="directory-tool-category">{tool.category.replace(/ tools$/i, "")}</span><ArrowUpRight size={18} aria-hidden="true" /></div>
             <h3>{tool.title}</h3><p>{tool.description}</p><span className="directory-tool-action">Open tool <ArrowUpRight size={16} aria-hidden="true" /></span>
-          </Link>;
+          </ToolLink>;
         })}
       </div>
       {!visible.length && <div className="directory-empty"><Search size={30} aria-hidden="true" /><h3>No matching tools</h3><p>Try another keyword or category.</p><button className="button secondary" type="button" onClick={reset}>Reset filters</button></div>}

@@ -55,6 +55,20 @@ export type NetworkUtilityTool = {
 
 export const networkUtilityTools: NetworkUtilityTool[] = [
   {
+    slug: "network-topology-mapper",
+    title: "Network Topology Mapper",
+    shortTitle: "Topology Studio",
+    category: "Network automation tools",
+    description: "Map sites from saved CDP, LLDP or cable CSV files. Review ports and link failures locally. Export PDF, Visio, draw.io, SVG and PNG.",
+    inputLabel: "Neighbor reports",
+    placeholder: "Paste a CDP or LLDP table",
+    serviceIntent: "Network Troubleshooting",
+    searchIntent: ["network topology mapper", "CDP LLDP diagram", "physical network diagram generator", "draw.io network map", "Visio VSDX", "multi-site survey", "path analysis"],
+    outputPromise: "Review port pairs, one-sided observations and missing device information on a map.",
+    cta: "Review a network diagram",
+    icon: Network
+  },
+  {
     slug: "network-configuration-explainer",
     title: "Network Configuration Explainer",
     shortTitle: "Config Lens",

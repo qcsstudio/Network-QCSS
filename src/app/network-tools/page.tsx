@@ -8,13 +8,17 @@ import { networkUtilityTools } from "@/lib/network-tools";
 import { siteConfig } from "@/lib/content";
 import { createPageMetadata } from "@/lib/seo";
 
+const catalog = [...networkUtilityTools, { slug: "toolkit", title: "QCS Network & Security Toolkit" }];
+const directoryTitle = `${catalog.length} Free Network Tools and Online Calculators`;
+
 export const metadata: Metadata = createPageMetadata({
-  title: "Top 56 Free Online Network Tools and Vendor Script Generator",
+  title: directoryTitle,
   description:
-    "Run prioritized network tools for vendor scripts, password generation, BGP/RPKI, cloud ranges, DNS, email security, TLS, HTTP, ports, subnet planning, and troubleshooting.",
+    "Build network diagrams, plan subnets, check DNS, BGP and TLS, review email security and troubleshoot connections with free QCS tools.",
   path: "/network-tools",
   keywords: [
     "online network tools",
+    "network topology mapper",
     "dns lookup tool",
     "ssl certificate checker",
     "spf dmarc checker",
@@ -34,7 +38,7 @@ const toolHubFaqs = [
   {
     question: "Which free network tools are available here?",
     answer:
-      "The toolbox includes 56 practical network tools covering vendor task scripts, strong password generation, BGP/RPKI, global path planning, cloud IP ranges, DNS record checks, email authentication, SSL/TLS, HTTP security, firewall/VPN analyzers, port reachability, subnet planning, and report parsing."
+      `The directory includes ${networkUtilityTools.length} individual tools plus the QCS Network & Security Toolkit. Map a network from saved reports, generate vendor scripts, check DNS and email authentication, review TLS settings, or plan subnets.`
   },
   {
     question: "What should I check first during troubleshooting?",
@@ -56,7 +60,7 @@ export default function NetworkToolsPage() {
           {
             "@context": "https://schema.org",
             "@type": "CollectionPage",
-            name: "Top 56 Free Online Network Tools",
+            name: directoryTitle,
             description: metadata.description,
             url: `${siteConfig.url}/network-tools`,
             isPartOf: {
@@ -68,7 +72,8 @@ export default function NetworkToolsPage() {
           {
             "@context": "https://schema.org",
             "@type": "ItemList",
-            itemListElement: networkUtilityTools.map((tool, index) => ({
+            numberOfItems: catalog.length,
+            itemListElement: catalog.map((tool, index) => ({
               "@type": "ListItem",
               position: index + 1,
               url: `${siteConfig.url}/network-tools/${tool.slug}`,
@@ -94,8 +99,7 @@ export default function NetworkToolsPage() {
           <p className="eyebrow">Network utility hub</p>
           <h1>Free network tools.</h1>
           <p>
-            {networkUtilityTools.length} tools for DNS, routing, cloud and security.
-            Plan vendor commands, generate passwords or investigate a connection.
+            {networkUtilityTools.length} individual tools and a browser-based toolkit for mapping networks, checking DNS and reviewing security settings.
           </p>
         </div>
 
@@ -111,7 +115,9 @@ export default function NetworkToolsPage() {
           <p className="eyebrow">Choose a tool</p>
           <h2>Find the right check.</h2>
         </div>
-        <ToolDirectory tools={networkUtilityTools.map(({ slug, title, description, category }) => ({ slug, title, description, category }))} />
+        <ToolDirectory tools={networkUtilityTools.map(({ slug, title, shortTitle, description, category, searchIntent }) => ({
+          slug, title, shortTitle, description, category, searchIntent
+        }))} />
       </section>
 
       <section className="section split">
