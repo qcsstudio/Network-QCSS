@@ -2,16 +2,29 @@ name: QCS reviewed advisory publisher
 
 on:
   schedule:
-    # Frequent checks during the two editorial windows, at 09:10–10:50 and 17:10–18:50 IST.
-    - cron: '40,50 3,11 * * *'
-    - cron: '0,10,20,30,40,50 4,12 * * *'
-    - cron: '0,10,20 5,13 * * *'
+    # Intake polls at 09:10, 09:20, 10:20 and 10:40 IST, then eight hours later.
+    - cron: '40,50 3 * * *'
+    - cron: '50 4 * * *'
+    - cron: '10 5 * * *'
+    - cron: '40,50 11 * * *'
+    - cron: '50 12 * * *'
+    - cron: '10 13 * * *'
+    # The approved publisher also runs on the other 10-minute intervals.
+    - cron: '0,10,20,30,40 4,12 * * *'
+    - cron: '0,20 5,13 * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/advisory-reviewed-publisher.yml']
   workflow_dispatch:
     inputs:
       dry_run:
         description: Check the private server without publishing
         type: boolean
         default: true
+      verify_intake:
+        description: Verify the scan handoff only. Never publish.
+        type: boolean
+        default: false
 
 permissions:
   id-token: write
@@ -19,10 +32,14 @@ permissions:
 concurrency:
   group: qcs-reviewed-advisory-publisher
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish-reviewed:
-    if: github.repository == 'qcsstudio/Network-QCSS' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'qcsstudio/Network-QCSS' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.verify_intake == false))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -86,3 +103,140 @@ jobs:
             process.exitCode=1;
           }
           JS
+
+  review-intake:
+    if: >-
+      github.repository == 'qcsstudio/Network-QCSS' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'schedule' && contains(fromJSON('["40,50 3 * * *","50 4 * * *","10 5 * * *","40,50 11 * * *","50 12 * * *","10 13 * * *"]'), github.event.schedule)) ||
+      (github.event_name == 'workflow_dispatch' && inputs.verify_intake == true) ||
+      (github.event_name == 'push' && github.run_attempt == '1'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      id-token: write
+      actions: read
+      contents: read
+    steps:
+      - name: Transfer one public scan report to private editorial review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QCS_CRON: ${{ github.event.schedule }}
+          VERIFY_INTAKE: ${{ inputs.verify_intake }}
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          node --input-type=commonjs <<'INTAKE'
+          const {createHash}=require('node:crypto');
+          const env=process.env, event=env.GITHUB_EVENT_NAME, dry=event!=='schedule';
+          const origin='https://qcs-advisory-review.qcssmgmt.workers.dev';
+          const github='https://api.github.com/repos/qcsstudio/Network-QCSS';
+          const scanner='qcs-public-advisory-scan.yml';
+          const limit=700_000, minute=60000;
+          const fail=()=>{throw Error('Unverified intake');};
+          const validId=n=>Number.isSafeInteger(n)&&n>0;
+          const validSHA=v=>/^[a-f0-9]{40}$/.test(v);
+          const options={redirect:'error',cache:'no-store'};
+          const dateIST=t=>new Date(t+330*minute).toISOString().slice(0,10);
+          async function api(path,download=false) {
+            if(!env.GH_TOKEN) fail();
+            const r=await fetch(github+path,{...options,redirect:download?'manual':'error',
+              headers:{Authorization:'Bearer '+env.GH_TOKEN,Accept:'application/vnd.github+json'},
+              signal:AbortSignal.timeout(15000)});
+            if(download && r.status===302) return r.headers.get('location');
+            if(download || !r.ok) fail();
+            return r.json();
+          }
+          async function singleChange(){
+            if(env.GITHUB_RUN_ATTEMPT!=='1'||!validSHA(env.BEFORE_SHA)||!validSHA(env.GITHUB_SHA)) fail();
+            const {files}=await api('/compare/'+env.BEFORE_SHA+'...'+env.GITHUB_SHA);
+            return files?.length===1 && files[0].status==='modified' &&
+              files[0].filename==='.github/workflows/advisory-reviewed-publisher.yml';
+          }
+          function proofName(run,now){
+            const created=Date.parse(run.created_at), started=Date.parse(run.run_started_at);
+            if(run.event!==(dry?'push':'schedule') || run.status!=='completed' || run.conclusion!=='success' ||
+               run.head_branch!=='main' || run.path!=='.github/workflows/'+scanner || !validSHA(run.head_sha) ||
+               !validId(run.id) || !validId(run.run_attempt) || !(now-120*minute<=created && created<=started && started<=now)) return;
+            if(dry) return 'qcs-check-'+dateIST(started)+'-adhoc-push-collected-'+run.run_attempt;
+            const polls={'40,50 3 * * *':3,'50 4 * * *':3,'10 5 * * *':3,
+                         '40,50 11 * * *':11,'50 12 * * *':11,'10 13 * * *':11};
+            const h=polls[env.QCS_CRON],day=dateIST(now);
+            const start=Date.parse(day+'T00:00:00Z')+(60*h+30)*minute;
+            if(!(created>=start && now<start+120*minute)) return;
+            for(const [phase,offset] of [['main',0],['guard',6],['recovery',75],['audit',95]]){
+              const n=h*60+30+offset;
+              if(created>=start+offset*minute && run.display_title==='QCS advisory scan ('+n%60+' '+Math.floor(n/60)+' * * *)')
+                return 'qcs-check-'+day+(h===3?'-0900-':'-1700-')+phase+'-collected-'+run.run_attempt;
+            }
+          }
+          async function select(){
+            const now=Date.now();
+            const history=await api('/actions/workflows/'+scanner+'/runs?branch=main&status=success&event='+
+              (dry?'push':'schedule')+'&per_page=30');
+            for(const run of history.workflow_runs.sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))){
+              const receipt=proofName(run,now);
+              if(!receipt) continue;
+              const {artifacts}=await api('/actions/runs/'+run.id+'/artifacts?per_page=100');
+              const name='qcs-public-sources'+(run.run_attempt===1?'':'-attempt-'+run.run_attempt);
+              const active=a=>a.expired===false && Date.parse(a.expires_at)>now && validId(a.id) &&
+                validId(a.size_in_bytes) && a.size_in_bytes<=limit && /^sha256:[a-f0-9]{64}$/.test(a.digest) &&
+                a.workflow_run?.id===run.id && a.workflow_run.head_branch==='main' &&
+                a.workflow_run.head_sha===run.head_sha && Date.parse(a.created_at)>=Date.parse(run.run_started_at) &&
+                Date.parse(a.created_at)<=now;
+              const proofs=artifacts.filter(a=>a.name===receipt);
+              const reports=artifacts.filter(a=>a.name===name);
+              if(!proofs.length && !reports.length && !dry) continue; // A guard only verified an earlier collection.
+              if(proofs.length!==1 || reports.length!==1 || !active(proofs[0]) || !active(reports[0])) fail();
+              return {run,report:reports[0]};
+            }
+          }
+          async function archive(a){
+            const href=await api('/actions/artifacts/'+a.id+'/zip',true);
+            const url=new URL(href);
+            if(url.protocol!=='https:' || url.port || url.username || url.password ||
+               !['.blob.core.windows.net','.actions.githubusercontent.com','.githubusercontent.com'].some(s=>url.hostname.endsWith(s))) fail();
+            const r=await fetch(url,{...options,signal:AbortSignal.timeout(30000)});
+            if(r.status!==200 || Number(r.headers.get('content-length'))>limit) fail();
+            const bytes=Buffer.alloc(a.size_in_bytes);
+            let used=0;
+            for await(const chunk of r.body){
+              if(used+chunk.length>bytes.length) fail();
+              bytes.set(chunk,used);
+              used+=chunk.length;
+            }
+            if(used!==bytes.length || bytes.toString('hex',0,4)!=='504b0304' ||
+               'sha256:'+createHash('sha256').update(bytes).digest('hex')!==a.digest) fail();
+            return bytes;
+          }
+          async function intake(){
+            if(event==='push'){
+              if(!await singleChange()) return console.log('Intake verification skipped for a mixed change.');
+            } else if(dry && (event!=='workflow_dispatch'||env.VERIFY_INTAKE!=='true')) fail();
+            const selected=await select();
+            if(!selected && !dry && !env.QCS_CRON.startsWith('10 ')) return console.log('Waiting for a completed scheduled scan.');
+            if(!selected) fail();
+            const {run,report}=selected;
+            const bytes=await archive(report);
+            const url=new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            if(url.protocol!=='https:' || !url.hostname.endsWith('.actions.githubusercontent.com') ||
+               url.port || url.username || url.password || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) fail();
+            url.searchParams.set('audience',origin+'/automation/advisory-review');
+            const id=await fetch(url,{...options,headers:{Authorization:'Bearer '+env.ACTIONS_ID_TOKEN_REQUEST_TOKEN},
+              signal:AbortSignal.timeout(15000)});
+            if(!id.ok) fail();
+            const {value}=await id.json();
+            if(!value || !proofName(run,Date.now()) || Date.parse(report.expires_at)<=Date.now()) fail();
+            const response=await fetch(origin+'/api/cron/advisory-review'+(dry?'?dryRun=1':''),{
+              ...options,method:'POST',headers:{Authorization:'Bearer '+value,'Content-Type':'application/zip',
+                'X-QCS-Scan-Run':String(run.id)},body:bytes,signal:AbortSignal.timeout(180000)});
+            if(!response.ok) fail();
+            const body=await response.json();
+            if(body.ok!==true || body.productionWrites!==0 || body.paidGenerationCalls!==0 ||
+               !(dry?body.status==='dry_run':['reviewed','already_reviewed'].includes(body.status))) fail();
+            console.log('Editorial intake',body.status,'scan',run.id,'production writes',0,'paid generation calls',0);
+          }
+          intake().catch(()=>{
+            console.error('::error::Scan handoff could not be verified. Check the scanner and private intake records.');
+            process.exitCode=1;
+          });
+          INTAKE
