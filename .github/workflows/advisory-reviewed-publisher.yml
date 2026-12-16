@@ -132,6 +132,7 @@ jobs:
           const github='https://api.github.com/repos/qcsstudio/Network-QCSS';
           const scanner='qcs-public-advisory-scan.yml';
           const limit=700_000, minute=60000;
+          let phase='validating trigger';
           const fail=()=>{throw Error('Unverified intake');};
           const validId=n=>Number.isSafeInteger(n)&&n>0;
           const validSHA=v=>/^[a-f0-9]{40}$/.test(v);
@@ -212,11 +213,14 @@ jobs:
             if(event==='push'){
               if(!await singleChange()) return console.log('Intake verification skipped for a mixed change.');
             } else if(dry && (event!=='workflow_dispatch'||env.VERIFY_INTAKE!=='true')) fail();
+            phase='selecting scanner evidence';
             const selected=await select();
             if(!selected && !dry && !env.QCS_CRON.startsWith('10 ')) return console.log('Waiting for a completed scheduled scan.');
             if(!selected) fail();
             const {run,report}=selected;
+            phase='fetching report bytes';
             const bytes=await archive(report);
+            phase='requesting review identity';
             const url=new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
             if(url.protocol!=='https:' || !url.hostname.endsWith('.actions.githubusercontent.com') ||
                url.port || url.username || url.password || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) fail();
@@ -226,17 +230,19 @@ jobs:
             if(!id.ok) fail();
             const {value}=await id.json();
             if(!value || !proofName(run,Date.now()) || Date.parse(report.expires_at)<=Date.now()) fail();
+            phase='transferring report';
             const response=await fetch(origin+'/api/cron/advisory-review'+(dry?'?dryRun=1':''),{
               ...options,method:'POST',headers:{Authorization:'Bearer '+value,'Content-Type':'application/zip',
                 'X-QCS-Scan-Run':String(run.id)},body:bytes,signal:AbortSignal.timeout(180000)});
-            if(!response.ok) fail();
+            if(!response.ok){phase='checking review status (HTTP '+Number(response.status)+')';fail();}
+            phase='checking review receipt';
             const body=await response.json();
             if(body.ok!==true || body.productionWrites!==0 || body.paidGenerationCalls!==0 ||
                !(dry?body.status==='dry_run':['reviewed','already_reviewed'].includes(body.status))) fail();
             console.log('Editorial intake',body.status,'scan',run.id,'production writes',0,'paid generation calls',0);
           }
           intake().catch(()=>{
-            console.error('::error::Scan handoff could not be verified. Check the scanner and private intake records.');
+            console.error('::error::Scan handoff could not be verified while '+phase+'. Check the scanner and private intake records.');
             process.exitCode=1;
           });
           INTAKE
