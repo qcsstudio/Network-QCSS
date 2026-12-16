@@ -54,6 +54,18 @@ jobs:
           const channels = ['linkedin','facebook','instagram'];
           const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
           const reject = () => { throw Error('Private release check required'); };
+          // Public run summaries contain fixed messages only. A summary failure must
+          // never cause another attempt to publish an already accepted release.
+          function report(message,warning=false) {
+            console.log((warning?'::warning::':'')+message);
+            if(!process.env.GITHUB_STEP_SUMMARY) return;
+            try {
+              process.getBuiltinModule('node:fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+                '### Reviewed publisher\n\n'+message+'\n');
+            } catch {
+              console.error('::warning::Publisher summary unavailable. See the status in this job log.');
+            }
+          }
           async function invoke(stage, pin) {
             const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
             if (url.protocol !== 'https:' || !url.hostname.endsWith('.actions.githubusercontent.com')) reject();
@@ -79,11 +91,21 @@ jobs:
             return body;
           }
           async function run() {
+            // A workflow-file push only exercises review intake. The release
+            // service accepts schedule and workflow_dispatch identities only.
+            const event=process.env.GITHUB_EVENT_NAME;
+            if(event && !['schedule','workflow_dispatch'].includes(event)) reject();
             const r=await invoke('website');
-            if (r.status==='idle'||r.status==='held') return console.log('Private release status',r.status);
+            const mode=process.env.DRY_RUN!=='false'?'Dry run. ':'';
+            if (r.status==='held') return report(mode+'Held. The private service blocked dispatch. Check the private release controls. No publication was requested.',true);
+            if (r.status==='idle') return report(mode+'Idle. No approved release is due. No publication was requested.');
             if (r.status!=='dry_run'||r.approvedCount!==1||r.productionWrites!==0||
-                !/^[a-z0-9-]{1,96}$/.test(r.releaseId)||!/^[a-f0-9]{64}$/.test(r.candidateSha256)) reject();
-            if (process.env.DRY_RUN!=='false') return console.log('One exact release found. Dry run only.');
+                !/^[a-z0-9-]{1,96}$/.test(r.releaseId)||!/^[a-f0-9]{64}$/.test(r.candidateSha256)||
+                !Array.isArray(r.existingJobs)||r.existingJobs.length>channels.length||
+                r.existingJobs.some(j=>!channels.includes(j.channel)||!['held','publishing','published','needs_review'].includes(j.status))||
+                new Set(r.existingJobs.map(j=>j.channel)).size!==r.existingJobs.length||
+                (!r.existingAdvisory && r.existingJobs.length)) reject();
+            if (process.env.DRY_RUN!=='false') return report('Dry run. One approved release matched. No publication was requested. Delivery remains untested.');
             if (!r.existingAdvisory && (await invoke('website',r)).status!=='website_ready') reject();
             const remaining=new Set(channels.filter(c=>!r.existingJobs.some(j=>j.channel===c&&j.status==='published')));
             for (let round=0;remaining.size && round<7;round++) {
@@ -91,15 +113,17 @@ jobs:
               for(const c of remaining){
                 const response=await invoke(c,r);
                 const result=response.outcomes?.[0];
-                if(response.status!=='processed_one_family'||result?.channel!==c) reject();
-                if(['published','already_published'].includes(result.status)){ remaining.delete(c); console.log(c,'confirmed'); }
+                if(response.status!=='processed_one_family'||!Array.isArray(response.outcomes)||response.outcomes.length!==1||result?.channel!==c) reject();
+                if(['published','already_published'].includes(result.status)){ remaining.delete(c); }
                 else if(!['pending','retry'].includes(result.status)) reject();
               }
             }
             if(remaining.size) reject();
+            report('The private service reports delivery receipts for all three destinations. Confirm public visibility and duplicate status in the company accounts.');
           }
           try { await run(); } catch {
-            console.error('::error::Private verification incomplete. Inspect saved receipts before any retry.');
+            report('Verification incomplete. Inspect the private release and existing receipts before any retry.');
+            console.error('::error::Private release check failed.');
             process.exitCode=1;
           }
           JS
@@ -125,6 +149,9 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
         shell: bash
         run: |
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" ]]; then
+            printf '%s\n' '### Reviewed publisher' '' 'Skipped. This run checks the review handoff only. Publishing was not invoked.' >> "$GITHUB_STEP_SUMMARY"
+          fi
           node --input-type=commonjs <<'INTAKE'
           const {createHash}=require('node:crypto');
           const env=process.env, event=env.GITHUB_EVENT_NAME, dry=event!=='schedule';
