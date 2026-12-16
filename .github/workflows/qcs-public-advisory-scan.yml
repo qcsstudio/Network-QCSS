@@ -1,9 +1,16 @@
 name: QCS public advisory discovery
+run-name: QCS advisory scan (${{ github.event.schedule || github.event_name }})
 on:
   schedule:
-    # 09:00 and 17:00 India time. Check again 75 minutes later only if needed.
-    - cron: '30 3,11 * * *'
-    - cron: '45 4,12 * * *'
+    # UTC. Each IST window has a start, quick guard, recovery and final audit.
+    - cron: '30 3 * * *'  # 09:00 IST
+    - cron: '36 3 * * *'  # 09:06
+    - cron: '45 4 * * *'  # 10:15
+    - cron: '5 5 * * *'   # 10:35
+    - cron: '30 11 * * *' # 17:00 IST
+    - cron: '36 11 * * *' # 17:06
+    - cron: '45 12 * * *' # 18:15
+    - cron: '5 13 * * *'  # 18:35
   workflow_dispatch:
   push:
     branches: [main]
@@ -12,9 +19,11 @@ on:
       - 'tools/qcs-feed-watch/**'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: qcs-feed-watch-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 jobs:
   discover:
     if: github.repository == 'qcsstudio/Network-QCSS' && github.ref == 'refs/heads/main'
@@ -27,33 +36,61 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          sparse-checkout: tools/qcs-feed-watch
+          sparse-checkout: |
+            tools/qcs-feed-watch
+            .github/workflows
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22'
           package-manager-cache: false
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node --test test/*.test.mjs
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      - id: plan
+        name: Verify this IST window against successful scheduled runs and report receipts
+        env:
+          QCS_CRON: ${{ github.event.schedule }}
+          GH_TOKEN: ${{ github.token }}
+        run: node bin/windows.mjs plan
+      - if: steps.plan.outputs.skip != 'true'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - if: steps.plan.outputs.skip != 'true'
+        run: node --test test/*.test.mjs
+      - if: steps.plan.outputs.skip != 'true'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: tools/qcs-feed-watch/state/discovery.json
           key: qcs-public-feeds-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: qcs-public-feeds-v1-
       - id: collect
+        if: steps.plan.outputs.skip != 'true'
         name: Check official sources and retain rolling metadata
-        run: node bin/scan.mjs ${{ github.event.schedule == '45 4,12 * * *' && '--recovery' || '' }}
-      - name: Save the candidate index alongside feed validators
-        if: always() && !cancelled() && steps.collect.outputs.skip != 'true' && hashFiles('tools/qcs-feed-watch/artifacts/public-sources.json') != ''
+        run: node bin/scan.mjs
+      - id: report
+        name: Retain discovery evidence before updating the cache
+        if: "!cancelled() && steps.collect.outcome != 'skipped' && hashFiles('tools/qcs-feed-watch/artifacts/public-sources.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ steps.plan.outputs.report }}
+          path: tools/qcs-feed-watch/artifacts/public-sources.json
+          retention-days: 7
+          if-no-files-found: error
+      - id: receipt
+        name: Record the window, outcome and evidence
+        if: "!cancelled() && steps.plan.outcome == 'success'"
+        env:
+          COLLECTION_RESULT: ${{ steps.collect.outcome }}
+          REPORT_ID: ${{ steps.report.outputs.artifact-id }}
+          REPORT_DIGEST: ${{ steps.report.outputs.artifact-digest }}
+        run: node bin/windows.mjs finish
+      - name: Retain the check even when collection was skipped or incomplete
+        if: "!cancelled() && steps.receipt.outputs.name != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ steps.receipt.outputs.name }}
+          path: tools/qcs-feed-watch/artifacts/slot-check.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Preserve the rolling feed history and validators
+        if: success() && steps.report.outcome == 'success'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: tools/qcs-feed-watch/state/discovery.json
           key: qcs-public-feeds-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Retain discovery evidence for independent source review
-        if: always() && !cancelled() && steps.collect.outputs.skip != 'true' && hashFiles('tools/qcs-feed-watch/artifacts/public-sources.json') != ''
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: qcs-public-sources
-          path: tools/qcs-feed-watch/artifacts/public-sources.json
-          retention-days: 7
-          if-no-files-found: error
-          overwrite: true
