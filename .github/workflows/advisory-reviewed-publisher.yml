@@ -109,7 +109,7 @@ jobs:
       github.repository == 'qcsstudio/Network-QCSS' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'schedule' && contains(fromJSON('["40,50 3 * * *","50 4 * * *","10 5 * * *","40,50 11 * * *","50 12 * * *","10 13 * * *"]'), github.event.schedule)) ||
       (github.event_name == 'workflow_dispatch' && inputs.verify_intake == true) ||
-      (github.event_name == 'push' && github.run_attempt == '1'))
+      (github.event_name == 'push' && github.run_attempt <= 3))
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:
@@ -148,7 +148,7 @@ jobs:
             return r.json();
           }
           async function singleChange(){
-            if(env.GITHUB_RUN_ATTEMPT!=='1'||!validSHA(env.BEFORE_SHA)||!validSHA(env.GITHUB_SHA)) fail();
+            if(!['1','2','3'].includes(env.GITHUB_RUN_ATTEMPT)||!validSHA(env.BEFORE_SHA)||!validSHA(env.GITHUB_SHA)) fail();
             const {files}=await api('/compare/'+env.BEFORE_SHA+'...'+env.GITHUB_SHA);
             return files?.length===1 && files[0].status==='modified' &&
               files[0].filename==='.github/workflows/advisory-reviewed-publisher.yml';
